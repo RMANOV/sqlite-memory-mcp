@@ -103,7 +103,17 @@ def test_cyrillic_exact_match_is_found(db):
     assert hit["label"] == "exact_holder"
     assert hit["column"] == "content"
     assert NEEDLE_CYR in hit["snippet"] or hit["snippet"].startswith("…")
-    assert hit["offset"] >= 1, "offset must be 1-based like instr()"
+    # The offset must POINT AT the needle, not merely be a plausible number.
+    # `offset >= 1` was too weak: the code returns off+1, so a hardcoded off=0
+    # would satisfy it while pointing at the wrong character.
+    content = conn.execute(
+        "SELECT content FROM observations WHERE id = ?", (hit["row_id"],)
+    ).fetchone()[0]
+    i = hit["offset"] - 1  # 1-based, same basis as instr()
+    assert content[i : i + len(NEEDLE_CYR)] == NEEDLE_CYR, (
+        f"offset {hit['offset']} points at {content[i : i + 20]!r}, "
+        f"not at {NEEDLE_CYR!r}"
+    )
 
 
 def test_case_sensitive_by_default_and_folding_is_flagged(db):
