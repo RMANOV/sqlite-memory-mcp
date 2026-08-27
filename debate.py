@@ -1890,9 +1890,11 @@ def post_message(
     ).fetchone():
         msg_id = new_msg_id()
 
-    ts = now_iso()
-    if not ISO_UTC_RE.fullmatch(ts):
-        ts = ts.replace("+00:00", "Z")
+    # now_iso() returns an offset-form timestamp ("+00:00"); ISO_UTC_RE
+    # requires the "Z" suffix, so the previous guard was always true and the
+    # replace always ran. Normalising unconditionally is equivalent: on an
+    # already-Z timestamp the replace is a no-op.
+    ts = now_iso().replace("+00:00", "Z")
 
     conn.execute(
         "INSERT INTO debate_messages (msg_id, topic_id, role, ts, priority, "
@@ -3406,13 +3408,9 @@ def _dedupe_preserve_order(items: list[str]) -> list[str]:
     intent is 'send to these recipients' — duplicates are typo, not
     malice. DAO silently dedupes before INSERT to avoid PK violations
     that would force a full transaction rollback."""
-    seen: set[str] = set()
-    out: list[str] = []
-    for item in items:
-        if item not in seen:
-            seen.add(item)
-            out.append(item)
-    return out
+    # dict preserves insertion order and keeps the first occurrence of a
+    # repeated key, which is exactly the first-occurrence-wins contract above.
+    return list(dict.fromkeys(items))
 
 
 def _enqueue_delivery(

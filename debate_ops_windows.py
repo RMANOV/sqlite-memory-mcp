@@ -254,8 +254,6 @@ def _heartbeat_pid_live(heartbeat: dict[str, object]) -> bool:
 
 
 def _heartbeat_age_seconds(heartbeat: dict[str, object]) -> float | None:
-    from datetime import datetime, timezone
-
     try:
         ts = datetime.fromisoformat(
             str(heartbeat.get("ts") or "").replace("Z", "+00:00")
@@ -379,15 +377,14 @@ def cmd_install(*, start: bool = True) -> int:
     xml_path = ROOT / "systemd" / "user" / "SqliteMemoryDebatePump.xml"
     xml_path.parent.mkdir(parents=True, exist_ok=True)
     xml_path.write_text(_task_xml(), encoding="utf-16")
+    actions: list[dict[str, object]] = []
     payload: dict[str, object] = {
         "task": TASK_NAME,
         "xml": str(xml_path),
         "pythonw": str(_pythonw()),
         "pump_args": PUMP_ARGS,
-        "actions": [],
+        "actions": actions,
     }
-    actions = payload["actions"]
-    assert isinstance(actions, list)
     created = _schtasks(["/Create", "/TN", TASK_NAME, "/XML", str(xml_path), "/F"])
     actions.append(created)
     if not created.get("returncode"):

@@ -90,12 +90,13 @@ def cmd_install_service(args: argparse.Namespace) -> int:
         print(f"missing service template: {SERVICE_SRC}", file=sys.stderr)
         return 1
 
+    actions: list[dict[str, object]] = []
     payload: dict[str, object] = {
         "service": SERVICE_NAME,
         "source": str(SERVICE_SRC),
         "target": str(SERVICE_DST),
         "dry_run": args.dry_run,
-        "actions": [],
+        "actions": actions,
     }
     if args.dry_run:
         print(json.dumps(payload, indent=2, ensure_ascii=False))
@@ -103,8 +104,6 @@ def cmd_install_service(args: argparse.Namespace) -> int:
 
     SERVICE_DST.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(SERVICE_SRC, SERVICE_DST)
-    actions = payload["actions"]
-    assert isinstance(actions, list)
     actions.append(_systemctl(["daemon-reload"]))
     if not args.no_enable:
         actions.append(_systemctl(["enable", SERVICE_NAME]))
