@@ -376,6 +376,7 @@ def explain_impact(
     source_kind: str = "chunk",
     source_ref: str = "",
     depth: str = "standard",
+    view: str = "impact_edges",
 ) -> str:
     """Show downstream impact of a knowledge change via bounded BFS.
 
@@ -384,11 +385,15 @@ def explain_impact(
     propagated impact score.
 
     Args:
-        source_kind: Type of source (chunk|claim|fact)
+        source_kind: For impact_edges, chunk|claim|fact. For context_packs,
+            a recorded provenance source kind such as seed, or fact.
         source_ref: ID of the source entity
-        depth: Traversal depth (quick=1, standard=3, deep=5)
+        depth: Traversal depth for impact_edges (quick=1, standard=3, deep=5).
+        view: impact_edges for ranked impacts, or context_packs to list distinct
+            current and missing packs, contributing fact IDs and summary IDs.
+            This read-only provenance view follows a fixed source-to-fact-to-pack route.
     """
-    result = _explain_impact(conn, source_kind, source_ref, depth)
+    result = _explain_impact(conn, source_kind, source_ref, depth, view)
     logger.info(
         "explain_impact: %s=%s, depth=%s, impacts=%d",
         source_kind,
