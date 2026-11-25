@@ -62,10 +62,10 @@ def compute_composite_score(
 ) -> float:
     """Multiplicative composite score from 6 signals.
 
-    bm25_rank is negative (lower = better match in FTS5), so we invert it.
+    Lower FTS5 and fused RRF ranks indicate stronger matches.
     """
-    # Base: invert BM25 rank (FTS5 rank is negative, closer to 0 = worse match)
-    base = 1.0 / (1.0 + abs(bm25_rank))
+    # Reward lower ranks while keeping a zero rank neutral.
+    base = 1.0 - bm25_rank / (1.0 + abs(bm25_rank))
 
     # Signal 1: recency
     recency = compute_recency_decay(updated_at)
