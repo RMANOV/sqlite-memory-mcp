@@ -391,9 +391,6 @@ def _find_relevant_entities(
     except ImportError:
         pass
 
-    if not fts_rows and not linked_ids:
-        return {}
-
     # 6-signal reranking
     reranked: list[dict] = []
     if fts_rows:
