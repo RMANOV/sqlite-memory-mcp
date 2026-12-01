@@ -198,9 +198,57 @@ def mirror(
         }
 
 
+def review_closeout(path: Path, thread_id: str, rows: list[dict]) -> dict:
+    decisions = {}
+    trace_status = "empty"
+    if rows:
+        try:
+            with closing(connect(path, "ro")) as db:
+                for row in rows:
+                    receipt = row["receipt_id"]
+                    trace = db.execute(
+                        f"SELECT decision FROM {TABLE} WHERE receipt_id = ? AND thread_id = ? "
+                        "AND sent_at_ms = ? AND transport = 'codex'",
+                        (receipt, thread_id, row["sent_at_ms"]),
+                    ).fetchone()
+                    if trace is not None:
+                        decisions[receipt] = trace["decision"]
+            trace_status = "ok"
+        except (OSError, sqlite3.Error):
+            trace_status = "unavailable"
+            decisions.clear()
+
+    return {
+        "status": "ok",
+        "thread_id": thread_id,
+        "pending": len(rows),
+        "queue_closeout": {
+            "status": "blocked",
+            "blockers": [
+                "authenticated_sender_unavailable",
+                "conditional_delete_unavailable",
+            ],
+            "trace_status": trace_status,
+        },
+        "items": [
+            {
+                "trace_receipt": row["receipt_id"],
+                "sent_at_ms": row["sent_at_ms"],
+                "triage_decision": decisions.get(row["receipt_id"]),
+                "disposition": "retain",
+            }
+            for row in rows
+        ],
+    }
+
+
 def cmd_native_inbox(args: argparse.Namespace) -> int:
     try:
         thread_id = str(UUID(os.environ.get("CODEX_THREAD_ID", "")))
+        if args.review_closeout and any(
+            (args.show_content, args.no_trace, args.decide, args.superseded_by)
+        ):
+            raise ValueError("--review-closeout is a standalone read-only check")
         if args.decide:
             receipt, decision = args.decide
             if (
@@ -239,6 +287,9 @@ def cmd_native_inbox(args: argparse.Namespace) -> int:
             )
         )
         return 1
+    if args.review_closeout:
+        print(json.dumps(review_closeout(args.memory_db, thread_id, rows)))
+        return 0
     checked_at = now_ms()
     for row in rows:
         row["age_ms"] = checked_at - row["sent_at_ms"]
@@ -490,6 +541,11 @@ def add_command(sub: argparse._SubParsersAction) -> None:
         "--no-trace",
         action="store_true",
         help="Read native without opening the memory DB.",
+    )
+    parser.add_argument(
+        "--review-closeout",
+        action="store_true",
+        help="Review retention for this thread without changing either database.",
     )
     parser.add_argument("--decide", nargs=2, metavar=("RECEIPT", "DECISION"))
     parser.add_argument("--superseded-by", metavar="RECEIPT")
