@@ -81,6 +81,11 @@ observer's time. Acknowledgment needs its own evidence. The ledger records the
 source SHA-256 and keeps the original event and message body in their native
 source. `--decision` can record a separately verified triage decision.
 
+`native-inbox --review-closeout` lists retention decisions for the current
+Codex thread. It reads both databases in read-only mode and displays no
+message content. The proposed roles 4.2 policy and the native deletion gate
+are specified in [Codex queue closeout](../design/CODEX_QUEUE_CLOSEOUT.md).
+
 ## Windows runtime (REV 2.2 zero-paste delivery)
 
 On Windows the same commands manage a resident user-level pump. `install-service`
