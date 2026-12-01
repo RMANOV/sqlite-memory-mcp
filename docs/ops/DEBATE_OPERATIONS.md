@@ -83,8 +83,45 @@ source. `--decision` can record a separately verified triage decision.
 
 `native-inbox --review-closeout` lists retention decisions for the current
 Codex thread. It reads both databases in read-only mode and displays no
-message content. The proposed roles 4.2 policy and the native deletion gate
-are specified in [Codex queue closeout](../design/CODEX_QUEUE_CLOSEOUT.md).
+message content.
+
+#### Close out a handled service message
+
+Send a service coordination message with the helper from the same authorized
+Codex profile as the recipient. It queues the exact UTF-8 text once, displays
+the native stdout, and saves the matching sender receipt.
+
+```powershell
+python bin/send_codex_with_receipt.py --thread RECIPIENT_UUID --message-file MESSAGE.txt
+```
+
+If the native outcome is unconfirmed or the receipt write fails after queue
+acceptance, check the exact recipient and input in the native queue or
+transcript before considering another send.
+
+In the recipient's active Windows Codex 0.172.0 turn, run the following
+commands as foreground PowerShell tool calls. Use the first command before
+handling the exact pending receipt. Keep the content in the session. Use the
+second after verifying the durable result for that input and its file hash.
+
+```powershell
+python bin/debate_ops.py native-inbox --read-for-closeout RECEIPT
+python bin/debate_ops.py native-inbox --consume RECEIPT --result-evidence RESULT --result-evidence-sha256 SHA256 --disposition completed
+```
+
+The receiver finds the matching metadata file in
+`CODEX_HOME/native-service-receipts/THREAD/RECEIPT.json`. For an independently
+verified historical send, add `--sender-receipt FILE --sender-receipt-sha256 SHA256`.
+Use `--disposition handed-off` when the durable evidence records who took
+responsibility for the obligation.
+
+If the read reports `result_committed_at_ms`, resume closeout with
+`native-inbox --consume RECEIPT`. The same command retries a committed
+result after interruption. `deleted` and `already_deleted` confirm removal.
+Keep an edited item on `native_item_changed`. On `no_longer_pending`, check
+the native turn or transcript against the saved client message ID. Preserve
+the durable result and skip repeating the work. See the backend and upgrade
+conditions in [Codex queue closeout](../design/CODEX_QUEUE_CLOSEOUT.md).
 
 ## Windows runtime (REV 2.2 zero-paste delivery)
 
