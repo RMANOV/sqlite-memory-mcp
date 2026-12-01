@@ -302,6 +302,50 @@ def test_executor_body_suppresses_context_fragments_when_fact_is_present(conn):
     assert result["token_usage"] == _estimate_tokens(fact_line)
 
 
+def test_executor_pack_keeps_advanced_strategy_when_entity_search_has_no_hits(
+    conn, monkeypatch
+):
+    monkeypatch.setattr("vec_search.VEC_AVAILABLE", False)
+    monkeypatch.setattr(
+        "context_packer.load_config",
+        lambda: {
+            "enabled": True,
+            "advanced_context_enabled": True,
+            "query_expansion_enabled": True,
+        },
+    )
+    task_id = "task-empty-entity-search"
+    _insert_task(conn, task_id, "Qzetalabs settings")
+    _insert_fact(
+        conn,
+        "fact-current",
+        subject="Qzetalabs",
+        predicate="uses",
+        object_text="supported Qzetalabs settings",
+    )
+    _insert_fact(
+        conn,
+        "fact-withdrawn",
+        subject="Qzetalabs",
+        predicate="uses",
+        object_text="withdrawn Qzetalabs settings",
+    )
+    conn.execute(
+        "UPDATE canonical_facts SET superseded_by_fact_id = 'fact-current' "
+        "WHERE fact_id = 'fact-withdrawn'"
+    )
+
+    pack = build_context_pack(
+        conn, pack_type="executor", target_ref=task_id, persist=False
+    )
+
+    assert pack["advanced_context"]["enabled"] is True
+    assert pack["advanced_context"]["seed_entities"] == 0
+    assert pack["advanced_context"]["expansion_keywords"] > 0
+    assert "supported Qzetalabs settings" in pack["body"]
+    assert "withdrawn Qzetalabs settings" not in pack["body"]
+
+
 def test_executor_pack_hides_contradicted_facts(conn):
     task_id = "task-contradicted-fact"
     _insert_task(
