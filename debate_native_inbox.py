@@ -217,15 +217,15 @@ def observe_closeout(args: argparse.Namespace, thread_id: str, receipt: str) -> 
         old = read_closeout(ledger, thread_id, receipt)
         if old is not None:
             previous = json.loads(old["snapshot_json"])
-            previous["revision"] = snapshot["revision"]
-            if old["deleted_at_ms"] or previous != snapshot:
+            if old["deleted_at_ms"] or not same_native_item(previous, snapshot):
                 raise ValueError("receipt_changed_since_read")
-        ledger.execute(
-            f"INSERT INTO {CLOSEOUT_TABLE} "
-            "(thread_id, receipt_id, snapshot_json, first_read_at_ms) VALUES (?, ?, ?, ?) "
-            "ON CONFLICT(thread_id, receipt_id) DO UPDATE SET snapshot_json = excluded.snapshot_json",
-            (thread_id, receipt, json_bytes(snapshot).decode("utf-8"), now_ms()),
-        )
+            snapshot = previous
+        else:
+            ledger.execute(
+                f"INSERT INTO {CLOSEOUT_TABLE} "
+                "(thread_id, receipt_id, snapshot_json, first_read_at_ms) VALUES (?, ?, ?, ?)",
+                (thread_id, receipt, json_bytes(snapshot).decode("utf-8"), now_ms()),
+            )
     return snapshot | {
         "status": "read",
         "content": content,
@@ -288,6 +288,14 @@ def commit_result(args: argparse.Namespace, thread_id: str, receipt: str) -> dic
         return dict(read_closeout(ledger, thread_id, receipt))
 
 
+def same_native_item(snapshot: dict, current: dict) -> bool:
+    # Appending or consuming other items advances the thread-wide revision.
+    return (
+        snapshot["revision"] <= current["revision"]
+        and (snapshot | {"revision": current["revision"]}) == current
+    )
+
+
 def conditional_delete(
     path: Path, snapshot: dict, deleted_at: int | None
 ) -> tuple[str, int | None]:
@@ -300,7 +308,7 @@ def conditional_delete(
         if item is None:
             return ("already_deleted" if deleted_at else "no_longer_pending"), None
         current, payload, _ = item
-        if deleted_at or current != snapshot:
+        if deleted_at or not same_native_item(snapshot, current):
             return "native_item_changed", current["revision"]
         row = native.execute(
             "DELETE FROM queued_items WHERE thread_id = ? AND id = ? AND payload_json = ? "
@@ -314,14 +322,14 @@ def conditional_delete(
                 snapshot["created_at_ms"],
                 snapshot["updated_at_ms"],
                 thread_id,
-                snapshot["revision"],
+                current["revision"],
             ),
         ).fetchall()
         revision = native.execute(
             "SELECT revision FROM queued_thread_revisions WHERE thread_id = ?",
             (thread_id,),
         ).fetchone()[0]
-        if len(row) != 1 or revision <= snapshot["revision"]:
+        if len(row) != 1 or revision <= current["revision"]:
             raise ValueError("native_delete_readback_failed")
     return "deleted", revision
 

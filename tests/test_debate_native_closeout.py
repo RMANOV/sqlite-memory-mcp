@@ -178,3 +178,44 @@ def test_changed_naturally_removed_and_foreign_input(operator, monkeypatch):
     assert (
         invoke("--read-for-closeout", HUMAN)[1]["error"] == "native_schema_unrecognized"
     )
+
+
+def test_unrelated_arrival_and_first_closeout_preserve_other_reads(operator, tmp_path):
+    queue, _, evidence, invoke = operator
+    before = invoke("--read-for-closeout", SERVICE)[1]["revision"]
+    second = str(UUID(int=202))
+    content = [{"type": "text", "text": "second service work", "text_elements": []}]
+    payload = json.dumps({"UserInput": {"content": content, "client_id": CLIENT}})
+    with sqlite3.connect(queue) as db:
+        db.execute(
+            "INSERT INTO queued_items VALUES (?, ?, ?, 2, 1, 1)",
+            (second, THREAD, payload),
+        )
+        db.execute(
+            "UPDATE queued_thread_revisions SET revision = revision + 1 WHERE thread_id = ?",
+            (THREAD,),
+        )
+    proof = tmp_path / "native-service-receipts" / THREAD / f"{second}.json"
+    proof.write_bytes(
+        inbox.json_bytes(
+            {
+                "thread_id": THREAD,
+                "receipt_id": second,
+                "input_sha256": inbox.sha256(inbox.json_bytes(content)),
+            }
+        )
+    )
+    second_read = invoke("--read-for-closeout", second)[1]
+    assert second_read["revision"] == before + 1
+    first_delete = invoke("--consume", SERVICE, *evidence)[1]
+    assert (first_delete["status"], first_delete["native_revision"]) == (
+        "deleted",
+        before + 2,
+    )
+    second_delete = invoke("--consume", second, *evidence)[1]
+    assert (second_delete["status"], second_delete["native_revision"]) == (
+        "deleted",
+        before + 3,
+    )
+    with sqlite3.connect(queue) as db:
+        assert db.execute("SELECT id FROM queued_items").fetchall() == [(HUMAN,)]
