@@ -249,6 +249,12 @@ they must:
   truth; any off-channel action that changes a lane's state must be mirrored back
   into it.
 
+For native Codex coordination, the optional `native-inbox` debate operator
+command correlates the transport receipt and triage decision in the local memory
+DB. Use it at the agent's focus checkpoints. A receipt is metadata and does not
+create a debate post, wake request, or second delivery. See the
+[operator procedure](ops/DEBATE_OPERATIONS.md#native-inbox-checkpoints-roles-42).
+
 ### ADVOCATE — explain human-decision problems to the operator in plain language
 
 In addition to the supervisory duty, `ADVOCATE` owns the **operator briefing for
