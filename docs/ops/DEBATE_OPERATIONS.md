@@ -33,9 +33,11 @@ python bin/debate_ops.py native-inbox
 
 During focused work, the current Codex session runs `native-inbox` at a work
 checkpoint every 1–3 minutes by default. The command uses `CODEX_THREAD_ID` and
-the native queue in the active Codex profile. It reports pending items in native
-order for one or two messages and by newest transport send time for three or
-more, with native queue order and receipt ID as deterministic tie breakers.
+the native queue in the active Codex profile. It reports native `pending`
+separately from `unread` items awaiting a decision. For one or two unread
+items it keeps native order. For three or more it sorts unread items by newest
+transport send time, with native queue order and receipt ID as deterministic tie
+breakers. Decided items remain visible after them, with their decisions.
 `checked_at_ms` and signed `age_ms` let the operator check the send time against
 the clock. Equal or future timestamps need explicit authority checks.
 
@@ -60,10 +62,24 @@ The optional local `debate_native_inbox_receipts` table stores a native receipt,
 thread, send time, first observation time, decision, decision time, and an
 explicit replacement reference. Repeated polls retain the first observation.
 An empty poll leaves the memory DB unopened. A locked or unavailable memory DB
-returns `trace.status=unavailable` with the native result intact. `--no-trace`
+returns `trace.status=unavailable` with the native result intact and reports an
+unknown unread count (`null`) for nonempty pending results. `--no-trace`
 provides a direct diagnostic read. The pending queue cannot establish the receipt
 of a message already consumed before the checkpoint. The resident debate pump
 and native delivery path operate independently of this agent checkpoint.
+
+For an already delivered message, use the same ledger through `native-receipt`.
+Choose `--transport claude --evidence RECIPIENT_JSONL --line N` for an exact
+verified native peer event. Choose `--transport codex --evidence SNAPSHOT_JSON`
+for earlier metadata-only `native-inbox` output. Both require `--receipt ID`
+and `--recipient SESSION_UUID`; the command checks them against the source.
+Use the authentic local event or snapshot. `--evidence-sha256` checks the
+exact bytes against a separately reviewed digest.
+Use the receiver's native event to establish the time a Claude message reached
+its session. A Codex queue snapshot establishes the dispatch receipt and the
+observer's time. Acknowledgment needs its own evidence. The ledger records the
+source SHA-256 and keeps the original event and message body in their native
+source. `--decision` can record a separately verified triage decision.
 
 ## Windows runtime (REV 2.2 zero-paste delivery)
 
