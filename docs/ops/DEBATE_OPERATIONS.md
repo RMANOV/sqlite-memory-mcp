@@ -26,7 +26,44 @@ python bin/debate_ops.py start
 python bin/debate_ops.py stop
 python bin/debate_ops.py uninstall
 python bin/debate_ops.py smoke
+python bin/debate_ops.py native-inbox
 ```
+
+### Native inbox checkpoints (roles 4.2)
+
+During focused work, the current Codex session runs `native-inbox` at a work
+checkpoint every 1–3 minutes by default. The command uses `CODEX_THREAD_ID` and
+the native queue in the active Codex profile. It reports pending items in native
+order for one or two messages and by newest transport send time for three or
+more, with native queue order and receipt ID as deterministic tie breakers.
+`checked_at_ms` and signed `age_ms` let the operator check the send time against
+the clock. Equal or future timestamps need explicit authority checks.
+
+Use the native UI to read delivered messages. For items still pending,
+`--show-content` displays them in the reported order in the current terminal.
+Avoid redirecting that output to the receipt log. The receiver checks the whole
+set, preserves a valid earlier obligation, and records the reviewed decision:
+
+```bash
+python bin/debate_ops.py native-inbox --decide RECEIPT retain
+python bin/debate_ops.py native-inbox --decide RECEIPT superseded --superseded-by NEW_RECEIPT
+```
+
+`act` records the decision to proceed under existing authority. `retain` keeps
+an obligation open for later handling. `superseded` needs an explicitly
+verified replacement receipt in the same thread. Receipt state never runs work,
+acks the native queue, or sends a message. The command reports unverified or
+conflicting decisions in `trace.decision`; validate it before treating a decision
+as recorded.
+
+The optional local `debate_native_inbox_receipts` table stores a native receipt,
+thread, send time, first observation time, decision, decision time, and an
+explicit replacement reference. Repeated polls retain the first observation.
+An empty poll leaves the memory DB unopened. A locked or unavailable memory DB
+returns `trace.status=unavailable` with the native result intact. `--no-trace`
+provides a direct diagnostic read. The pending queue cannot establish the receipt
+of a message already consumed before the checkpoint. The resident debate pump
+and native delivery path operate independently of this agent checkpoint.
 
 ## Windows runtime (REV 2.2 zero-paste delivery)
 

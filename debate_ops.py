@@ -309,6 +309,10 @@ def build_parser() -> argparse.ArgumentParser:
     queue.add_argument("--limit", type=int, default=50)
     queue.set_defaults(func=cmd_work_queue)
 
+    from debate_native_inbox import add_command
+
+    add_command(sub)
+
     priority = sub.add_parser(
         "set-priority",
         help="Set topic priority P0..P7 as its current reviewer.",

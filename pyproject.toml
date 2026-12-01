@@ -58,6 +58,7 @@ py-modules = [
     "debate",
     "debate_governance",
     "debate_list_widget",
+    "debate_native_inbox",
     "debate_ops",
     "debate_ops_windows",
     "debate_peer",
