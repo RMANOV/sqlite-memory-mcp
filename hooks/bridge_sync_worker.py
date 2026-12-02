@@ -6,7 +6,8 @@ Pull imports remote tasks into local DB, then push exports merged state.
 Handles: remote-ahead (auto-rebase), conflicts, network errors.
 Writes notifications for the hook to pick up on next tool call.
 A policy outage sends one alert when it starts and one confirmation after the
-first successful sync, through the optional bridge-alert.json channel command.
+first successful sync, through the optional bridge-alert.json channel command;
+an alert the channel did not accept is retried on the next cycle.
 
 ARCHITECTURE NOTE — NOT a duplicate of ../bridge_sync_worker.py (authoritative sync engine):
   - THIS file: orchestration wrapper — locking, failure counter, notifications,
@@ -20,6 +21,7 @@ bridge_auto_sync.py now prefers this repo copy and only falls back to the
 legacy deployed copy under ~/.claude/hooks if needed.
 """
 
+import glob
 import json
 import os
 import socket
@@ -38,8 +40,12 @@ LOG_FILE = os.path.expanduser("~/.claude/memory/bridge_sync.log")
 SERVER_DIR = os.path.expanduser("~/.claude/mcp_servers/sqlite_memory")
 BRIDGE_REPO = os.path.expanduser("~/.claude/memory/bridge")
 FAIL_COUNTER = os.path.expanduser("~/.claude/memory/.bridge_fail_count")
-# Exists while the policy refuses; its creation and removal are the two alerts.
+# Outage state: the marker exists while the policy refuses; after a successful
+# sync it moves to a per-outage pending file until the confirmation is delivered.
 POLICY_REFUSED_MARKER = os.path.expanduser("~/.claude/memory/.bridge_policy_refused")
+POLICY_RECOVERED_PREFIX = os.path.expanduser(
+    "~/.claude/memory/.bridge_policy_recovered-"
+)
 ALERT_TIMEOUT_SECONDS = 30
 MAX_FAILURES = 2  # warning threshold only; auto-sync keeps retrying
 MAX_DRAIN_CYCLES = 3
@@ -80,26 +86,45 @@ def _alert_config_path():
     return os.path.join(config_home, "sqlite-memory-mcp", "bridge-alert.json")
 
 
-def _deliver_alert(event, text, details):
-    """Pipe one alert as JSON to the configured channel command. Never raises."""
+def _alert_text(event, state):
+    host = socket.gethostname()
+    if event == "refused":
+        return (
+            f"Политиката на моста отказва синхронизация на {host} "
+            f"от {state.get('since', '?')}. Причина: {state.get('reason', '?')}."
+        )
+    return (
+        f"Мостът синхронизира отново на {host} от {state.get('recovered_at', '?')}: "
+        f"{state.get('tasks', '?')} задачи. Прекъсване от {state.get('since', '?')}, "
+        f"отказани цикли: {state.get('refused_cycles', '?')}."
+    )
+
+
+def _deliver_alert(event, state):
+    """Pipe one alert as JSON to the configured channel command. Never raises.
+
+    True means delivered, or only logged because no channel is configured;
+    False keeps the event pending for the next cycle.
+    """
+    text = _alert_text(event, state)
     path = _alert_config_path()
     try:
         with open(path, encoding="utf-8") as f:
             argv = json.load(f).get("argv")
     except FileNotFoundError:
         logging.warning("BRIDGE ALERT %s (no channel configured): %s", event, text)
-        return
+        return True
     except (OSError, ValueError, AttributeError) as exc:
         logging.warning("BRIDGE ALERT %s not sent: unreadable %s: %s", event, path, exc)
-        return
+        return False
     if not (
         isinstance(argv, list) and argv and all(isinstance(a, str) and a for a in argv)
     ):
         logging.warning(
             "BRIDGE ALERT %s not sent: %s needs a non-empty argv list", event, path
         )
-        return
-    payload = {"event": event, "host": socket.gethostname(), "text": text, **details}
+        return False
+    payload = {**state, "event": event, "host": socket.gethostname(), "text": text}
     try:
         proc = subprocess.run(
             argv,
@@ -110,77 +135,106 @@ def _deliver_alert(event, text, details):
         )
     except (OSError, subprocess.SubprocessError) as exc:
         logging.warning("BRIDGE ALERT %s not sent: %s", event, exc)
-        return
+        return False
     if proc.returncode:
-        logging.warning("BRIDGE ALERT %s channel exited %s", event, proc.returncode)
-    else:
-        logging.info("BRIDGE ALERT %s sent", event)
+        logging.warning(
+            "BRIDGE ALERT %s channel exited %s: %s",
+            event,
+            proc.returncode,
+            proc.stderr.decode("utf-8", "replace").strip()[-300:],
+        )
+        return False
+    logging.info("BRIDGE ALERT %s sent", event)
+    return True
 
 
-def _read_refusal_marker():
+def _read_state(path):
     try:
-        with open(POLICY_REFUSED_MARKER, encoding="utf-8") as f:
+        with open(path, encoding="utf-8") as f:
             state = json.load(f)
         return state if isinstance(state, dict) else {}
     except (OSError, ValueError):
         return {}
 
 
+def _update_state(path, state):
+    """Rewrite an existing state file; never re-create one that moved meanwhile."""
+    try:
+        with open(path, "r+", encoding="utf-8") as f:
+            f.seek(0)
+            f.truncate()
+            json.dump(state, f, ensure_ascii=False)
+    except OSError:
+        pass
+
+
+def _flush_alerts():
+    """Deliver pending alerts oldest first; stop at the first failure to keep order.
+
+    Each event stays in its state file until the channel accepts it, so a lost
+    response or an unavailable channel is retried on the next cycle.
+    """
+    pending = sorted(glob.glob(glob.escape(POLICY_RECOVERED_PREFIX) + "*.json"))
+    for path in pending + [POLICY_REFUSED_MARKER]:
+        state = _read_state(path)
+        if not state:
+            continue
+        if not state.get("refused_delivered"):
+            if not _deliver_alert("refused", state):
+                return
+            state["refused_delivered"] = True
+            _update_state(path, state)
+        if path == POLICY_REFUSED_MARKER:
+            continue
+        if not _deliver_alert("recovered", state):
+            return
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+
+
 def _record_policy_refusal(reason):
-    """Alert once when an outage starts; repeated refusals only count cycles."""
+    """Open an outage at the first refusal; repeated refusals only count cycles."""
     now = time.strftime("%Y-%m-%dT%H:%M:%S")
     try:
         fd = os.open(POLICY_REFUSED_MARKER, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
     except FileExistsError:
-        state = _read_refusal_marker()
+        state = _read_state(POLICY_REFUSED_MARKER)
         state["refused_cycles"] = int(state.get("refused_cycles", 1)) + 1
         state["last_refused_at"] = now
-        try:
-            with open(POLICY_REFUSED_MARKER, "w", encoding="utf-8") as f:
-                json.dump(state, f, ensure_ascii=False)
-        except OSError:
-            pass
-        return
+        _update_state(POLICY_REFUSED_MARKER, state)
     except OSError as exc:
         logging.warning(
             "BRIDGE ALERT: cannot create %s: %s", POLICY_REFUSED_MARKER, exc
         )
-        return
-    state = {
-        "since": now,
-        "last_refused_at": now,
-        "refused_cycles": 1,
-        "reason": reason,
-    }
-    with os.fdopen(fd, "w", encoding="utf-8") as f:
-        json.dump(state, f, ensure_ascii=False)
-    _deliver_alert(
-        "refused",
-        f"Мостът спря на {socket.gethostname()}: политиката отказва синхронизация от {now}. "
-        f"Причина: {reason}. Повторните откази не се известяват; "
-        "при възстановяване идва едно потвърждение.",
-        state,
-    )
+    else:
+        state = {
+            "since": now,
+            "last_refused_at": now,
+            "refused_cycles": 1,
+            "reason": reason,
+            "refused_delivered": False,
+        }
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(state, f, ensure_ascii=False)
+    _flush_alerts()
 
 
 def _record_sync_recovery(tasks_count):
-    """After a refusal outage, confirm once that the bridge syncs again."""
-    if not os.path.exists(POLICY_REFUSED_MARKER):
-        return
-    state = _read_refusal_marker()
-    try:
-        os.unlink(POLICY_REFUSED_MARKER)
-    except OSError:
-        return  # another worker confirmed it, or the file is busy; next success retries
-    now = time.strftime("%Y-%m-%dT%H:%M:%S")
-    since = state.get("since", "?")
-    cycles = state.get("refused_cycles", "?")
-    _deliver_alert(
-        "recovered",
-        f"Мостът е възстановен на {socket.gethostname()}: {tasks_count} задачи "
-        f"синхронизирани в {now}. Прекъсване от {since}, отказани цикли: {cycles}.",
-        {"since": since, "refused_cycles": cycles, "tasks": tasks_count},
-    )
+    """Close the outage after a successful sync and deliver what is still pending."""
+    if os.path.exists(POLICY_REFUSED_MARKER):
+        state = _read_state(POLICY_REFUSED_MARKER)
+        key = "".join(ch for ch in str(state.get("since", "")) if ch.isalnum())
+        pending = f"{POLICY_RECOVERED_PREFIX}{key or int(time.time())}.json"
+        try:
+            os.replace(POLICY_REFUSED_MARKER, pending)
+        except OSError:
+            return  # busy or already moved; the next successful sync retries
+        state["recovered_at"] = time.strftime("%Y-%m-%dT%H:%M:%S")
+        state["tasks"] = tasks_count
+        _update_state(pending, state)
+    _flush_alerts()
 
 
 def git_run(*args, cwd=None):

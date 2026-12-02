@@ -1,9 +1,12 @@
 """Policy outage alerts: one at the first refusal, silence while refusals repeat,
-one confirmation after the first successful sync."""
+one confirmation after the first successful sync, and every alert retried until
+the channel accepts it."""
 
 import json
 import sys
+import threading
 import types
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
 
@@ -12,6 +15,8 @@ import pytest
 import bridge_policy
 
 ROOT = Path(__file__).resolve().parent.parent
+CLICKUP_SENDER = ROOT / "hooks" / "bridge_alert_clickup.py"
+ASSIGNEE = 123456  # synthetic user id; the fake ClickUp accepts any
 
 
 class _Tool:
@@ -33,6 +38,7 @@ def worker(tmp_path, monkeypatch):
         "NOTIFY_FILE",
         "FAIL_COUNTER",
         "POLICY_REFUSED_MARKER",
+        "POLICY_RECOVERED_PREFIX",
     ):
         setattr(module, name, str(tmp_path / name.lower()))
     module.SERVER_DIR = str(tmp_path)
@@ -46,33 +52,45 @@ def worker(tmp_path, monkeypatch):
         "bridge_server",
         types.SimpleNamespace(bridge_push=_Tool(lambda tag="shared": pushed)),
     )
+    module.pending = lambda: sorted(tmp_path.glob("policy_recovered_prefix*.json"))
     return module
 
 
+def _use_channel(tmp_path, monkeypatch, argv):
+    config = tmp_path / "bridge-alert.json"
+    config.write_text(json.dumps({"argv": argv}), encoding="utf-8")
+    monkeypatch.setenv("SQLITE_MEMORY_BRIDGE_ALERT", str(config))
+
+
 @pytest.fixture
-def channel(tmp_path, monkeypatch):
-    """A channel command that appends every alert payload to a JSON-lines file."""
-    out = tmp_path / "alerts.jsonl"
+def recorder(tmp_path, monkeypatch):
+    """A channel that records each alert and fails while the file `down` exists."""
+    out, down = tmp_path / "alerts.jsonl", tmp_path / "down"
     script = tmp_path / "record_alert.py"
     script.write_text(
-        "import sys\n"
+        "import os, sys\n"
+        "if os.path.exists(sys.argv[2]):\n"
+        "    sys.exit(5)\n"
         "data = sys.stdin.buffer.read().decode('utf-8')\n"
         "with open(sys.argv[1], 'a', encoding='utf-8') as f:\n"
         "    f.write(data + '\\n')\n",
         encoding="utf-8",
     )
-    config = tmp_path / "bridge-alert.json"
-    config.write_text(
-        json.dumps({"argv": [sys.executable, str(script), str(out)]}), encoding="utf-8"
+    _use_channel(
+        tmp_path, monkeypatch, [sys.executable, str(script), str(out), str(down)]
     )
-    monkeypatch.setenv("SQLITE_MEMORY_BRIDGE_ALERT", str(config))
-    return out
+    return types.SimpleNamespace(out=out, down=down)
 
 
-def _alerts(out):
-    if not out.exists():
+def _alerts(recorder):
+    if not recorder.out.exists():
         return []
-    return [json.loads(line) for line in out.read_text(encoding="utf-8").splitlines()]
+    lines = recorder.out.read_text(encoding="utf-8").splitlines()
+    return [json.loads(line) for line in lines]
+
+
+def _events(recorder):
+    return [alert["event"] for alert in _alerts(recorder)]
 
 
 def _refuse(monkeypatch):
@@ -88,35 +106,34 @@ def _allow(monkeypatch):
     )
 
 
-def test_one_alert_per_outage_and_one_confirmation(worker, channel, monkeypatch):
+def test_one_alert_per_outage_and_one_confirmation(worker, recorder, monkeypatch):
     _refuse(monkeypatch)
     for _ in range(3):
         worker.main()
-    alerts = _alerts(channel)
-    assert [a["event"] for a in alerts] == ["refused"]
-    assert "missing or invalid global policy" in alerts[0]["reason"]
+    assert _events(recorder) == ["refused"]
+    assert "missing or invalid global policy" in _alerts(recorder)[0]["reason"]
     marker = Path(worker.POLICY_REFUSED_MARKER)
     assert json.loads(marker.read_text(encoding="utf-8"))["refused_cycles"] == 3
 
     _allow(monkeypatch)
     worker.main()
     worker.main()
-    alerts = _alerts(channel)
-    assert [a["event"] for a in alerts] == ["refused", "recovered"]
-    assert alerts[1]["refused_cycles"] == 3 and alerts[1]["tasks"] == 7
-    assert not marker.exists()
+    assert _events(recorder) == ["refused", "recovered"]
+    recovered = _alerts(recorder)[1]
+    assert recovered["refused_cycles"] == 3 and recovered["tasks"] == 7
+    assert not marker.exists() and worker.pending() == []
 
     _refuse(monkeypatch)
     worker.main()
-    assert [a["event"] for a in _alerts(channel)] == ["refused", "recovered", "refused"]
+    assert _events(recorder) == ["refused", "recovered", "refused"]
 
 
-def test_normal_sync_sends_nothing(worker, channel, monkeypatch):
+def test_normal_sync_sends_nothing(worker, recorder, monkeypatch):
     _allow(monkeypatch)
     worker.main()
     worker.main()
-    assert _alerts(channel) == []
-    assert not Path(worker.POLICY_REFUSED_MARKER).exists()
+    assert _events(recorder) == []
+    assert not Path(worker.POLICY_REFUSED_MARKER).exists() and worker.pending() == []
 
 
 def test_without_channel_alert_is_logged_once(worker, tmp_path, monkeypatch, caplog):
@@ -125,31 +142,184 @@ def test_without_channel_alert_is_logged_once(worker, tmp_path, monkeypatch, cap
     with caplog.at_level("INFO"):
         worker.main()
         worker.main()
-    logged = [
-        r.getMessage()
-        for r in caplog.records
-        if "no channel configured" in r.getMessage()
-    ]
-    assert len(logged) == 1 and logged[0].startswith("BRIDGE ALERT refused")
+    logged = [r.getMessage() for r in caplog.records]
+    assert sum("no channel configured" in m for m in logged) == 1
+    assert any(m.startswith("BRIDGE ALERT refused") for m in logged)
 
     _allow(monkeypatch)
     worker.main()
-    assert not Path(worker.POLICY_REFUSED_MARKER).exists()
+    assert not Path(worker.POLICY_REFUSED_MARKER).exists() and worker.pending() == []
 
 
-def test_failing_channel_never_breaks_the_worker(worker, tmp_path, monkeypatch, caplog):
-    config = tmp_path / "bridge-alert.json"
-    config.write_text(
-        json.dumps({"argv": [sys.executable, "-c", "raise SystemExit(3)"]}),
-        encoding="utf-8",
-    )
-    monkeypatch.setenv("SQLITE_MEMORY_BRIDGE_ALERT", str(config))
+def test_rejected_alerts_are_retried_until_accepted(worker, recorder, monkeypatch):
+    recorder.down.touch()
     _refuse(monkeypatch)
-    with caplog.at_level("INFO"):
-        worker.main()
-    assert any("channel exited 3" in r.getMessage() for r in caplog.records)
+    worker.main()
+    worker.main()
+    assert _events(recorder) == []
+    recorder.down.unlink()
+    worker.main()
+    worker.main()
+    assert _events(recorder) == ["refused"]
 
+    recorder.down.touch()
     _allow(monkeypatch)
+    worker.main()
     worker.main()
     assert Path(worker.LAST_SYNC).exists(), "a failing channel must not stop the sync"
-    assert not Path(worker.POLICY_REFUSED_MARKER).exists()
+    assert _events(recorder) == ["refused"] and len(worker.pending()) == 1
+    recorder.down.unlink()
+    worker.main()
+    worker.main()
+    assert _events(recorder) == ["refused", "recovered"] and worker.pending() == []
+
+
+def test_refusal_never_delivered_is_sent_before_its_confirmation(
+    worker, recorder, monkeypatch
+):
+    recorder.down.touch()
+    _refuse(monkeypatch)
+    worker.main()
+    _allow(monkeypatch)
+    worker.main()
+    assert _events(recorder) == []
+    recorder.down.unlink()
+    worker.main()
+    assert _events(recorder) == ["refused", "recovered"]
+
+
+class FakeClickUp:
+    """Just enough of the ClickUp v2 API, with an outage switch and a lost response."""
+
+    def __init__(self):
+        self.tasks, self.comments = [], []
+        self.down = False
+        self.drop_next_create = False
+        fake = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def _reply(self, code, body):
+                raw = json.dumps(body).encode("utf-8")
+                self.send_response(code)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+            def _body(self):
+                size = int(self.headers.get("Content-Length") or 0)
+                return json.loads(self.rfile.read(size) or b"{}")
+
+            def do_GET(self):
+                if fake.down:
+                    return self._reply(503, {"err": "unavailable"})
+                if self.path.endswith("/comment"):
+                    task_id = self.path.split("/")[-2]
+                    own = [c for c in fake.comments if c["task"] == task_id]
+                    return self._reply(200, {"comments": own})
+                self._reply(200, {"tasks": fake.tasks, "last_page": True})
+
+            def do_POST(self):
+                if fake.down:
+                    return self._reply(503, {"err": "unavailable"})
+                body = self._body()
+                if self.path.endswith("/comment"):
+                    task_id = self.path.split("/")[-2]
+                    fake.comments.append(
+                        {"task": task_id, "comment_text": body["comment_text"]}
+                    )
+                    return self._reply(200, {"id": len(fake.comments)})
+                task = {
+                    "id": f"t{len(fake.tasks) + 1}",
+                    "name": body["name"],
+                    "assignees": body["assignees"],
+                    "priority": body["priority"],
+                    "status": {"status": "to do", "type": "open"},
+                }
+                fake.tasks.append(task)
+                if fake.drop_next_create:
+                    fake.drop_next_create = False
+                    self.close_connection = True
+                    return  # the task exists, but the client never sees a response
+                self._reply(200, task)
+
+            def do_PUT(self):
+                if fake.down:
+                    return self._reply(503, {"err": "unavailable"})
+                body = self._body()
+                task_id = self.path.split("/")[-1]
+                for task in fake.tasks:
+                    if task["id"] == task_id:
+                        task["status"] = {"status": body["status"], "type": "closed"}
+                self._reply(200, {})
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.base = f"http://127.0.0.1:{self.server.server_address[1]}/api/v2"
+
+    def close(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+
+@pytest.fixture
+def clickup(tmp_path, monkeypatch):
+    fake = FakeClickUp()
+    monkeypatch.setenv("CLICKUP_API_BASE", fake.base)
+    monkeypatch.setenv("CLICKUP_API_TOKEN", "test-token")
+    _use_channel(
+        tmp_path,
+        monkeypatch,
+        [
+            sys.executable,
+            str(CLICKUP_SENDER),
+            "--list",
+            "L1",
+            "--assignee",
+            str(ASSIGNEE),
+        ],
+    )
+    yield fake
+    fake.close()
+
+
+def test_clickup_lost_create_response_still_yields_one_task(
+    worker, clickup, monkeypatch
+):
+    clickup.drop_next_create = True
+    _refuse(monkeypatch)
+    worker.main()
+    assert len(clickup.tasks) == 1
+    marker = json.loads(Path(worker.POLICY_REFUSED_MARKER).read_text(encoding="utf-8"))
+    assert marker["refused_delivered"] is False, "a lost response must stay pending"
+    worker.main()
+    worker.main()
+    assert len(clickup.tasks) == 1
+    task = clickup.tasks[0]
+    assert task["name"].startswith("Мостът спря на ")
+    assert task["assignees"] == [ASSIGNEE] and task["priority"] == 1
+
+
+def test_clickup_down_at_recovery_closes_the_same_task_later(
+    worker, clickup, monkeypatch
+):
+    _refuse(monkeypatch)
+    worker.main()
+    assert [t["status"]["type"] for t in clickup.tasks] == ["open"]
+
+    clickup.down = True
+    _allow(monkeypatch)
+    worker.main()
+    assert Path(worker.LAST_SYNC).exists()
+    assert [t["status"]["type"] for t in clickup.tasks] == ["open"]
+    assert len(worker.pending()) == 1
+
+    clickup.down = False
+    worker.main()
+    worker.main()
+    assert len(clickup.tasks) == 1
+    assert clickup.tasks[0]["status"] == {"status": "complete", "type": "closed"}
+    assert len(clickup.comments) == 1 and worker.pending() == []
