@@ -8,9 +8,12 @@ project uses semantic-ish versioning on the `3.x` line.
 
 ### Added
 
-- **Bridge policy outage alert.** The hook worker sends one alert when the
-  bridge policy starts refusing sync, stays silent while refusals repeat, and
-  sends one confirmation after the first successful sync. Each alert stays in
+- **Bridge policy outage alert.** The hook worker sends one alert once two
+  refused cycles lie at least 25 minutes apart with no successful sync between
+  them, stays silent while refusals repeat, and sends one confirmation after the
+  first successful sync. An outage that syncs again sooner (a single refused
+  cycle, such as a network failure during the GitHub access check) is only
+  logged; every refusal still stops its sync at once. Each alert stays in
   its state file (`~/.claude/memory/.bridge_policy_refused`, then
   `.bridge_policy_recovered-*.json`) until the channel accepts it, so a lost
   response or an unavailable channel is retried on the next cycle. One worker

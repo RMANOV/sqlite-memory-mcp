@@ -5,10 +5,12 @@ Spawned by bridge_auto_sync.py hook. Runs detached from Claude session.
 Pull imports remote tasks into local DB, then push exports merged state.
 Handles: remote-ahead (auto-rebase), conflicts, network errors.
 Writes notifications for the hook to pick up on next tool call.
-A policy outage sends one alert when it starts and one confirmation after the
-first successful sync, through the optional bridge-alert.json channel command;
-an alert the channel did not accept is retried on the next cycle. One worker at
-a time delivers, after the sync lock is released.
+A policy outage sends one alert once two refused cycles lie at least 25 minutes
+apart with no successful sync between them, and one confirmation after the first
+successful sync; an outage that syncs again sooner is only logged. Alerts go
+through the optional bridge-alert.json channel command; an alert the channel did
+not accept is retried on the next cycle. One worker at a time delivers, after
+the sync lock is released.
 
 ARCHITECTURE NOTE — NOT a duplicate of ../bridge_sync_worker.py (authoritative sync engine):
   - THIS file: orchestration wrapper — locking, failure counter, notifications,
@@ -52,6 +54,10 @@ ALERT_TIMEOUT_SECONDS = 30
 # Held while one worker changes the outage state; a dead holder's claim expires.
 ALERT_CLAIM = os.path.expanduser("~/.claude/memory/.bridge_alert_claim")
 ALERT_CLAIM_STALE_SECONDS = 300
+# The refusal alert waits until the refused cycles span this long, so a single
+# refused cycle (a network blip during the GitHub check) never opens a task.
+ALERT_MIN_OUTAGE_SECONDS = 25 * 60
+TIME_FORMAT = "%Y-%m-%dT%H:%M:%S"
 MAX_FAILURES = 2  # warning threshold only; auto-sync keeps retrying
 MAX_DRAIN_CYCLES = 3
 
@@ -215,12 +221,28 @@ def _claim_alert_state():
     return False
 
 
+def _now():
+    return time.strftime(TIME_FORMAT)
+
+
+def _outage_confirmed(state):
+    """True once the outage deserves a task: its refusal was already delivered, or
+    its refused cycles span ALERT_MIN_OUTAGE_SECONDS from the first to the latest.
+    Unreadable times alert rather than stay silent."""
+    if state.get("refused_delivered"):
+        return True
+    try:
+        first = time.mktime(time.strptime(state["since"], TIME_FORMAT))
+        latest = time.mktime(time.strptime(state["last_refused_at"], TIME_FORMAT))
+    except (KeyError, TypeError, ValueError, OverflowError):
+        return True
+    return latest - first >= ALERT_MIN_OUTAGE_SECONDS
+
+
 def _close_outage(state, tasks_count):
     """Hand the outage over to a pending confirmation after a successful sync."""
     key = "".join(ch for ch in str(state["since"]) if ch.isalnum())
-    pending = dict(
-        state, recovered_at=time.strftime("%Y-%m-%dT%H:%M:%S"), tasks=tasks_count
-    )
+    pending = dict(state, recovered_at=_now(), tasks=tasks_count)
     if _write_state(f"{POLICY_RECOVERED_PREFIX}{key}.json", pending):
         try:
             os.unlink(POLICY_REFUSED_MARKER)
@@ -236,6 +258,8 @@ def _flush_alerts(refused_at=None, synced_tasks=None):
     opening a second task.
     A worker that finds the claim held leaves its work to the holder or to the
     next cycle. Each event stays in its file until the channel accepts it.
+    The refusal is alerted only once _outage_confirmed holds; an outage that
+    synced again before that is closed with a log line.
     """
     if not _claim_alert_state():
         return
@@ -252,6 +276,24 @@ def _flush_alerts(refused_at=None, synced_tasks=None):
             state = _read_state(path)
             if not state.get("since"):
                 continue  # absent or unreadable
+            if not _outage_confirmed(state):
+                # Below the threshold an open outage waits for its next refusal,
+                # and one that synced again is closed with a log line only.
+                if path != POLICY_REFUSED_MARKER:
+                    logging.info(
+                        "BRIDGE ALERT not needed: policy refused %s cycle(s) "
+                        "from %s to %s, synced again at %s: %s",
+                        state.get("refused_cycles"),
+                        state.get("since"),
+                        state.get("last_refused_at"),
+                        state.get("recovered_at"),
+                        state.get("reason"),
+                    )
+                    try:
+                        os.unlink(path)
+                    except OSError:
+                        pass
+                continue
             if not state.get("refused_delivered"):
                 if not _deliver_alert("refused", state):
                     continue  # its confirmation must not arrive first
@@ -271,7 +313,7 @@ def _flush_alerts(refused_at=None, synced_tasks=None):
 
 def _record_policy_refusal(reason):
     """Open an outage at the first refusal; later refusals only count cycles."""
-    now = time.strftime("%Y-%m-%dT%H:%M:%S")
+    now = _now()
     state = {
         "since": now,
         "last_refused_at": now,
