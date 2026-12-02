@@ -5,6 +5,10 @@ Spawned by bridge_auto_sync.py hook. Runs detached from Claude session.
 Pull imports remote tasks into local DB, then push exports merged state.
 Handles: remote-ahead (auto-rebase), conflicts, network errors.
 Writes notifications for the hook to pick up on next tool call.
+A policy outage sends one alert when it starts and one confirmation after the
+first successful sync, through the optional bridge-alert.json channel command;
+an alert the channel did not accept is retried on the next cycle. One worker at
+a time delivers, after the sync lock is released.
 
 ARCHITECTURE NOTE — NOT a duplicate of ../bridge_sync_worker.py (authoritative sync engine):
   - THIS file: orchestration wrapper — locking, failure counter, notifications,
@@ -18,10 +22,13 @@ bridge_auto_sync.py now prefers this repo copy and only falls back to the
 legacy deployed copy under ~/.claude/hooks if needed.
 """
 
+import glob
 import json
 import os
+import socket
 import subprocess
 import sys
+import tempfile
 import time
 import asyncio
 import inspect
@@ -35,6 +42,16 @@ LOG_FILE = os.path.expanduser("~/.claude/memory/bridge_sync.log")
 SERVER_DIR = os.path.expanduser("~/.claude/mcp_servers/sqlite_memory")
 BRIDGE_REPO = os.path.expanduser("~/.claude/memory/bridge")
 FAIL_COUNTER = os.path.expanduser("~/.claude/memory/.bridge_fail_count")
+# Outage state: the marker exists while the policy refuses; after a successful
+# sync it moves to a per-outage pending file until the confirmation is delivered.
+POLICY_REFUSED_MARKER = os.path.expanduser("~/.claude/memory/.bridge_policy_refused")
+POLICY_RECOVERED_PREFIX = os.path.expanduser(
+    "~/.claude/memory/.bridge_policy_recovered-"
+)
+ALERT_TIMEOUT_SECONDS = 30
+# Held while one worker changes the outage state; a dead holder's claim expires.
+ALERT_CLAIM = os.path.expanduser("~/.claude/memory/.bridge_alert_claim")
+ALERT_CLAIM_STALE_SECONDS = 300
 MAX_FAILURES = 2  # warning threshold only; auto-sync keeps retrying
 MAX_DRAIN_CYCLES = 3
 
@@ -63,6 +80,208 @@ def notify(level, message):
         )
     except OSError:
         pass
+
+
+def _alert_config_path():
+    """Channel config beside the bridge policy; without it alerts are only logged."""
+    configured = os.environ.get("SQLITE_MEMORY_BRIDGE_ALERT")
+    if configured:
+        return os.path.expanduser(configured)
+    config_home = os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config")
+    return os.path.join(config_home, "sqlite-memory-mcp", "bridge-alert.json")
+
+
+def _alert_text(event, state):
+    host = socket.gethostname()
+    if event == "refused":
+        return (
+            f"Политиката на моста отказва синхронизация на {host} "
+            f"от {state.get('since', '?')}. Причина: {state.get('reason', '?')}."
+        )
+    return (
+        f"Мостът синхронизира отново на {host} от {state.get('recovered_at', '?')}: "
+        f"{state.get('tasks', '?')} задачи. Прекъсване от {state.get('since', '?')}, "
+        f"отказани цикли: {state.get('refused_cycles', '?')}."
+    )
+
+
+def _deliver_alert(event, state):
+    """Pipe one alert as JSON to the configured channel command. Never raises.
+
+    True means delivered, or only logged because no channel is configured;
+    False keeps the event pending for the next cycle.
+    """
+    text = _alert_text(event, state)
+    path = _alert_config_path()
+    try:
+        with open(path, encoding="utf-8") as f:
+            argv = json.load(f).get("argv")
+    except FileNotFoundError:
+        logging.warning("BRIDGE ALERT %s (no channel configured): %s", event, text)
+        return True
+    except (OSError, ValueError, AttributeError) as exc:
+        logging.warning("BRIDGE ALERT %s not sent: unreadable %s: %s", event, path, exc)
+        return False
+    if not (
+        isinstance(argv, list) and argv and all(isinstance(a, str) and a for a in argv)
+    ):
+        logging.warning(
+            "BRIDGE ALERT %s not sent: %s needs a non-empty argv list", event, path
+        )
+        return False
+    payload = {**state, "event": event, "host": socket.gethostname(), "text": text}
+    try:
+        proc = subprocess.run(
+            argv,
+            input=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+            capture_output=True,
+            timeout=ALERT_TIMEOUT_SECONDS,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        logging.warning("BRIDGE ALERT %s not sent: %s", event, exc)
+        return False
+    if proc.returncode:
+        logging.warning(
+            "BRIDGE ALERT %s channel exited %s: %s",
+            event,
+            proc.returncode,
+            proc.stderr.decode("utf-8", "replace").strip()[-300:],
+        )
+        return False
+    logging.info("BRIDGE ALERT %s sent", event)
+    return True
+
+
+def _read_state(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            state = json.load(f)
+        return state if isinstance(state, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _write_state(path, state, exclusive=False):
+    """Write a whole state file through a temporary file in the same folder.
+
+    A worker stopped mid-write leaves the previous file, never half of one.
+    With exclusive=True the file is published only while it does not exist.
+    Returns False when nothing was published.
+    """
+    tmp = None
+    try:
+        fd, tmp = tempfile.mkstemp(
+            prefix=".bridge_alert-", suffix=".tmp", dir=os.path.dirname(path)
+        )
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(state, f, ensure_ascii=False)
+            f.flush()
+            os.fsync(f.fileno())
+        if exclusive:
+            os.link(tmp, path)  # refuses an existing file
+        else:
+            os.replace(tmp, path)
+        return True
+    except FileExistsError:
+        return False
+    except OSError as exc:
+        logging.warning("BRIDGE ALERT: cannot write %s: %s", path, exc)
+        return False
+    finally:
+        if tmp:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+
+
+def _claim_alert_state():
+    """Let one worker at a time change the outage state and deliver its alerts."""
+    for _ in range(2):
+        try:
+            os.close(os.open(ALERT_CLAIM, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+            return True
+        except FileExistsError:
+            try:
+                age = time.time() - os.path.getmtime(ALERT_CLAIM)
+                if age < ALERT_CLAIM_STALE_SECONDS:
+                    return False
+                os.unlink(ALERT_CLAIM)  # left by a worker that died holding it
+            except OSError:
+                return False
+        except OSError:
+            return False
+    return False
+
+
+def _close_outage(state, tasks_count):
+    """Hand the outage over to a pending confirmation after a successful sync."""
+    key = "".join(ch for ch in str(state["since"]) if ch.isalnum())
+    pending = dict(
+        state, recovered_at=time.strftime("%Y-%m-%dT%H:%M:%S"), tasks=tasks_count
+    )
+    if _write_state(f"{POLICY_RECOVERED_PREFIX}{key}.json", pending):
+        try:
+            os.unlink(POLICY_REFUSED_MARKER)
+        except OSError:
+            pass  # a later sync repeats the hand-over; ClickUp skips a closed task
+
+
+def _flush_alerts(refused_at=None, synced_tasks=None):
+    """Advance the outage state under the claim, then deliver alerts oldest first.
+
+    Apart from the marker's creation, every change to the outage state happens
+    here, so parallel workers take turns instead of writing the same file or
+    opening a second task.
+    A worker that finds the claim held leaves its work to the holder or to the
+    next cycle. Each event stays in its file until the channel accepts it.
+    """
+    if not _claim_alert_state():
+        return
+    try:
+        marker = _read_state(POLICY_REFUSED_MARKER)
+        if marker.get("since") and refused_at:
+            marker["refused_cycles"] = int(marker.get("refused_cycles", 1)) + 1
+            marker["last_refused_at"] = refused_at
+            _write_state(POLICY_REFUSED_MARKER, marker)
+        if marker.get("since") and synced_tasks is not None:
+            _close_outage(marker, synced_tasks)
+        pending = sorted(glob.glob(glob.escape(POLICY_RECOVERED_PREFIX) + "*.json"))
+        for path in pending + [POLICY_REFUSED_MARKER]:
+            state = _read_state(path)
+            if not state.get("since"):
+                continue  # absent or unreadable
+            if not state.get("refused_delivered"):
+                if not _deliver_alert("refused", state):
+                    continue  # its confirmation must not arrive first
+                state["refused_delivered"] = True
+                _write_state(path, state)
+            if path != POLICY_REFUSED_MARKER and _deliver_alert("recovered", state):
+                try:
+                    os.unlink(path)
+                except OSError:
+                    pass
+    finally:
+        try:
+            os.unlink(ALERT_CLAIM)
+        except OSError:
+            pass
+
+
+def _record_policy_refusal(reason):
+    """Open an outage at the first refusal; later refusals only count cycles."""
+    now = time.strftime("%Y-%m-%dT%H:%M:%S")
+    state = {
+        "since": now,
+        "last_refused_at": now,
+        "refused_cycles": 1,
+        "reason": reason,
+        "refused_delivered": False,
+    }
+    opened = _write_state(POLICY_REFUSED_MARKER, state, exclusive=True)
+    # Not opened: the outage already is, so this cycle is only counted.
+    _flush_alerts(refused_at=None if opened else now)
 
 
 def git_run(*args, cwd=None):
@@ -162,6 +381,7 @@ def preflight_git_check():
     try:
         from bridge_policy import authorize_bridge
         from db_utils import ensure_bridge_repo_ready
+
         authorize_bridge(BRIDGE_REPO)
     except Exception as exc:
         msg = f"cannot load bridge preflight helper: {exc}"
@@ -303,6 +523,7 @@ def main(progress_callback=None):
         authorize_bridge(BRIDGE_REPO)
     except Exception as exc:
         notify("warning", f"BRIDGE: policy refused sync — {exc}")
+        _record_policy_refusal(str(exc))
         return
 
     fail_count = _read_fail_count()
@@ -316,6 +537,7 @@ def main(progress_callback=None):
         logging.info("Skipped — another sync in progress")
         return
 
+    synced_tasks = None
     try:
         for cycle in range(1, MAX_DRAIN_CYCLES + 1):
             cycle_started_at = time.time()
@@ -410,6 +632,7 @@ def main(progress_callback=None):
             except OSError:
                 pass
             notify("info", f"BRIDGE: synced {tasks_count} tasks OK")
+            synced_tasks = tasks_count
             break
 
     except Exception as e:
@@ -418,6 +641,8 @@ def main(progress_callback=None):
         logging.exception("bridge_push failed")
     finally:
         release_lock()
+        # After the lock: a slow alert channel must never hold up a sync.
+        _flush_alerts(synced_tasks=synced_tasks)
 
 
 if __name__ == "__main__":

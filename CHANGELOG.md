@@ -8,6 +8,21 @@ project uses semantic-ish versioning on the `3.x` line.
 
 ### Added
 
+- **Bridge policy outage alert.** The hook worker sends one alert when the
+  bridge policy starts refusing sync, stays silent while refusals repeat, and
+  sends one confirmation after the first successful sync. Each alert stays in
+  its state file (`~/.claude/memory/.bridge_policy_refused`, then
+  `.bridge_policy_recovered-*.json`) until the channel accepts it, so a lost
+  response or an unavailable channel is retried on the next cycle. One worker
+  at a time changes that state and delivers, after the sync lock is released,
+  so parallel workers take turns instead of opening a second task, and a slow
+  channel does not hold the sync lock. Every state file is written whole to a
+  temporary file and published in one step (the first refusal only while no
+  marker exists), so a worker stopped mid-write leaves the previous state. `hooks/bridge_alert_clickup.py` is a ready channel: one task per outage,
+  looked up by name before it is created, closed after recovery. Delivery pipes
+  a JSON payload to the `argv` command in `bridge-alert.json` beside the bridge
+  policy (`SQLITE_MEMORY_BRIDGE_ALERT` overrides the path); without that file the alert
+  is only logged.
 - **C3 phase A — F1 minimal authority chain.** `debate_governance_inventory`,
   `debate_governance_bootstrap_human` (operator-private `governance-bootstrap/v1`
   manifest), `debate_governance_approve_pin` and `debate_governance_pin` (one
