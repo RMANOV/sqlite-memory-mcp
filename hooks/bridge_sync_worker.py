@@ -13,8 +13,9 @@ not accept is retried on the next cycle. One worker at a time delivers, after
 the sync lock is released.
 Whatever else stops the bridge, a silence alert opens one task once no sync has
 succeeded for 90 minutes of awake time, and closes it after the next sync. It is
-checked when a run starts and again after its alert pass, so a run that hangs or
-is stopped at the time limit still leaves the silence for the next run to see.
+checked in a thread when a run starts, so a run that hangs or is stopped at the
+time limit still alerts and a slow channel never delays the sync, and again after
+the run's alert pass.
 
 ARCHITECTURE NOTE — NOT a duplicate of ../bridge_sync_worker.py (authoritative sync engine):
   - THIS file: orchestration wrapper — locking, failure counter, notifications,
@@ -35,6 +36,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import asyncio
 import inspect
@@ -345,6 +347,16 @@ def _release_alert_claim():
         pass
 
 
+def _check_silence_at_start():
+    """The silence check when a run starts, in its own thread; a claim held
+    elsewhere means another worker is checking now."""
+    if _claim_alert_state():
+        try:
+            _check_silence()
+        finally:
+            _release_alert_claim()
+
+
 def _flush_alerts(refused_at=None, synced_tasks=None):
     """Advance the outage state under the claim, then deliver alerts oldest first.
 
@@ -650,13 +662,12 @@ def main(progress_callback=None):
             except Exception:
                 pass  # UI callback failure must not break sync
 
-    # The silence check also comes first: a run that hangs, or that the scheduler
-    # stops at its time limit, never reaches its alert pass at the end.
-    if _claim_alert_state():
-        try:
-            _check_silence()
-        finally:
-            _release_alert_claim()
+    # The silence check also runs when a run starts, in a thread beside the sync: a
+    # run that hangs, or that the scheduler stops at its time limit, never reaches
+    # its alert pass at the end, and a slow alert channel must not hold the sync
+    # back. The run waits for it before its own alert pass and before it returns.
+    silence = threading.Thread(target=_check_silence_at_start)
+    silence.start()
 
     # No persistent lock, repo recovery or DB-opening tool before authority.
     try:
@@ -667,6 +678,7 @@ def main(progress_callback=None):
         authorize_bridge(BRIDGE_REPO)
     except Exception as exc:
         notify("warning", f"BRIDGE: policy refused sync — {exc}")
+        silence.join()
         _record_policy_refusal(str(exc))
         return
 
@@ -679,6 +691,7 @@ def main(progress_callback=None):
 
     if not acquire_lock():
         logging.info("Skipped — another sync in progress")
+        silence.join()
         return
 
     synced_tasks = None
@@ -785,6 +798,7 @@ def main(progress_callback=None):
         logging.exception("bridge_push failed")
     finally:
         release_lock()
+        silence.join()
         # After the lock: a slow alert channel must never hold up a sync.
         _flush_alerts(synced_tasks=synced_tasks)
 
