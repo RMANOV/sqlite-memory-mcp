@@ -8,6 +8,13 @@ project uses semantic-ish versioning on the `3.x` line.
 
 ### Added
 
+- **Bridge policy outage alert.** The hook worker sends one alert when the
+  bridge policy starts refusing sync, stays silent while refusals repeat, and
+  sends one confirmation after the first successful sync (atomic create and
+  unlink of `~/.claude/memory/.bridge_policy_refused`). Delivery pipes a JSON
+  payload to the `argv` command in `bridge-alert.json` beside the bridge policy
+  (`SQLITE_MEMORY_BRIDGE_ALERT` overrides the path); without that file the alert
+  is only logged.
 - **C3 phase A — F1 minimal authority chain.** `debate_governance_inventory`,
   `debate_governance_bootstrap_human` (operator-private `governance-bootstrap/v1`
   manifest), `debate_governance_approve_pin` and `debate_governance_pin` (one
