@@ -2,7 +2,8 @@
 silence while refusals repeat, one confirmation after the first successful sync,
 only a log line for an outage that syncs again sooner, and every alert retried
 until the channel accepts it. The silence watchdog: one task once 90 awake
-minutes pass without a sync, closed by the next sync."""
+minutes pass without a sync, closed by the next sync, checked in a thread beside
+the sync when a run starts as well as after its alert pass."""
 
 import json
 import os
@@ -669,6 +670,30 @@ def test_failing_silence_check_never_stops_the_worker(
     assert "BRIDGE SILENCE check failed" in logged
 
 
+def test_runs_that_never_reach_their_end_open_one_task_and_close_it(
+    worker, clickup, monkeypatch
+):
+    """Runs that hang, or that the scheduler stops at its time limit, never reach
+    their alert pass; the check when each run starts opens one task, and the first
+    sync closes it."""
+    _allow(monkeypatch)
+    _run_at(worker, 0)
+    monkeypatch.setattr(worker, "_flush_alerts", lambda **kwargs: None)
+    _block(worker, monkeypatch)
+    for minutes in (30, 60, 89):
+        _run_at(worker, minutes)
+    assert clickup.tasks == []
+    for minutes in (90, 120):
+        _run_at(worker, minutes)
+    assert [t["status"]["type"] for t in clickup.tasks] == ["open"]
+    _unblock(worker, monkeypatch)
+    for minutes in (150, 180):  # the run that syncs stops before its alert pass too
+        _run_at(worker, minutes)
+    assert len(clickup.tasks) == 1 and len(clickup.comments) == 1
+    assert clickup.tasks[0]["status"] == {"status": "complete", "type": "closed"}
+    assert not Path(worker.ALERT_CLAIM).exists()
+
+
 def test_clickup_silence_task_opens_once_and_closes(worker, clickup, monkeypatch):
     _allow(monkeypatch)
     _run_at(worker, 0)
@@ -681,3 +706,96 @@ def test_clickup_silence_task_opens_once_and_closes(worker, clickup, monkeypatch
     _run_at(worker, 150)
     assert len(clickup.tasks) == 1 and len(clickup.comments) == 1
     assert clickup.tasks[0]["status"] == {"status": "complete", "type": "closed"}
+
+
+def _ninety_quiet_minutes(worker, monkeypatch):
+    """Runs at 0, 30 and 60 minutes: one sync, then blocked; 90 is due next."""
+    _allow(monkeypatch)
+    _run_at(worker, 0)
+    _block(worker, monkeypatch)
+    for minutes in (30, 60):
+        _run_at(worker, minutes)
+
+
+def test_slow_clickup_never_holds_the_sync_back(worker, clickup, monkeypatch):
+    """The start check sends beside the sync: the sync starts while ClickUp is still
+    answering, and the run's own alert pass opens no second task."""
+    _ninety_quiet_minutes(worker, monkeypatch)
+    clickup.list_delay = 2.0
+    tasks_at_sync_start = []
+
+    def preflight():
+        tasks_at_sync_start.append(len(clickup.tasks))
+        return False, "test block"
+
+    monkeypatch.setattr(worker, "preflight_git_check", preflight)
+    _run_at(worker, 90)
+    assert tasks_at_sync_start == [0], "the sync started while ClickUp was answering"
+    assert [t["status"]["type"] for t in clickup.tasks] == ["open"]
+
+
+def test_refusal_is_counted_while_the_start_check_sends(worker, recorder, monkeypatch):
+    """A refused run waits for its start check, so a slow alert that holds the
+    claim never costs the count of this refusal."""
+    _ninety_quiet_minutes(worker, monkeypatch)
+    _refuse(monkeypatch)
+    _run_at(worker, 80)  # opens the policy outage; still unconfirmed at 90
+    sending = threading.Event()
+
+    def slow_channel(event, state):
+        sending.set()
+        time.sleep(1)  # the claim stays held while the run is refused
+        return True
+
+    def deny(repo):
+        sending.wait(5)
+        raise bridge_policy.BridgePolicyError("missing or invalid global policy: test")
+
+    monkeypatch.setattr(worker, "_deliver_alert", slow_channel)
+    monkeypatch.setattr(bridge_policy, "authorize_bridge", deny)
+    _run_at(worker, 90)
+    marker = json.loads(Path(worker.POLICY_REFUSED_MARKER).read_text(encoding="utf-8"))
+    assert marker["refused_cycles"] == 2
+
+
+def test_sync_during_a_slow_alert_still_gets_its_own_alert_pass(
+    worker, recorder, monkeypatch
+):
+    """A sync that ends while the start check is still sending waits for it, so the
+    run's own alert pass still sees the sync and confirms the recovery."""
+    _ninety_quiet_minutes(worker, monkeypatch)
+    sending, synced, sent = threading.Event(), threading.Event(), []
+
+    def slow_channel(event, state):
+        sending.set()
+        synced.wait(5)
+        time.sleep(0.5)  # the claim is still held when the sync has ended
+        sent.append(event)
+        return True
+
+    def preflight():
+        sending.wait(5)  # the start check has read the last sync before this one
+        return True, None
+
+    monkeypatch.setattr(worker, "_deliver_alert", slow_channel)
+    monkeypatch.setattr(worker, "preflight_git_check", preflight)
+    monkeypatch.setattr(worker, "notify", lambda level, msg: synced.set())
+    _run_at(worker, 90)
+    assert sent == ["refused", "recovered"]
+
+
+def test_skipped_run_finishes_its_silence_check_before_it_returns(
+    worker, recorder, monkeypatch
+):
+    _ninety_quiet_minutes(worker, monkeypatch)
+    sent = []
+
+    def slow_channel(event, state):
+        time.sleep(0.5)
+        sent.append(event)
+        return True
+
+    monkeypatch.setattr(worker, "_deliver_alert", slow_channel)
+    monkeypatch.setattr(worker, "acquire_lock", lambda: False)  # another sync runs
+    _run_at(worker, 90)
+    assert sent == ["refused"]
