@@ -66,14 +66,17 @@ def _use_channel(tmp_path, monkeypatch, argv):
 
 @pytest.fixture
 def recorder(tmp_path, monkeypatch):
-    """A channel that records each alert and fails while the file `down` exists."""
+    """A channel that records each alert and fails while the file `down` exists,
+    for every event or only for the event named in it."""
     out, down = tmp_path / "alerts.jsonl", tmp_path / "down"
     script = tmp_path / "record_alert.py"
     script.write_text(
-        "import os, sys\n"
-        "if os.path.exists(sys.argv[2]):\n"
-        "    sys.exit(5)\n"
+        "import json, os, sys\n"
         "data = sys.stdin.buffer.read().decode('utf-8')\n"
+        "if os.path.exists(sys.argv[2]):\n"
+        "    blocked = open(sys.argv[2], encoding='utf-8').read().strip()\n"
+        "    if blocked in ('', json.loads(data)['event']):\n"
+        "        sys.exit(5)\n"
         "with open(sys.argv[1], 'a', encoding='utf-8') as f:\n"
         "    f.write(data + '\\n')\n",
         encoding="utf-8",
@@ -179,7 +182,7 @@ def test_rejected_alerts_are_retried_until_accepted(worker, recorder, monkeypatc
 def test_refusal_never_delivered_is_sent_before_its_confirmation(
     worker, recorder, monkeypatch
 ):
-    recorder.down.touch()
+    recorder.down.write_text("refused", encoding="utf-8")  # confirmations pass
     _refuse(monkeypatch)
     worker.main()
     _allow(monkeypatch)
