@@ -7,7 +7,8 @@ Handles: remote-ahead (auto-rebase), conflicts, network errors.
 Writes notifications for the hook to pick up on next tool call.
 A policy outage sends one alert when it starts and one confirmation after the
 first successful sync, through the optional bridge-alert.json channel command;
-an alert the channel did not accept is retried on the next cycle.
+an alert the channel did not accept is retried on the next cycle. One worker at
+a time delivers, after the sync lock is released.
 
 ARCHITECTURE NOTE — NOT a duplicate of ../bridge_sync_worker.py (authoritative sync engine):
   - THIS file: orchestration wrapper — locking, failure counter, notifications,
@@ -47,6 +48,9 @@ POLICY_RECOVERED_PREFIX = os.path.expanduser(
     "~/.claude/memory/.bridge_policy_recovered-"
 )
 ALERT_TIMEOUT_SECONDS = 30
+# Held while one worker changes the outage state; a dead holder's claim expires.
+ALERT_CLAIM = os.path.expanduser("~/.claude/memory/.bridge_alert_claim")
+ALERT_CLAIM_STALE_SECONDS = 300
 MAX_FAILURES = 2  # warning threshold only; auto-sync keeps retrying
 MAX_DRAIN_CYCLES = 3
 
@@ -168,42 +172,86 @@ def _update_state(path, state):
         pass
 
 
-def _flush_alerts():
-    """Deliver pending alerts oldest first; stop at the first failure to keep order.
-
-    Each event stays in its state file until the channel accepts it, so a lost
-    response or an unavailable channel is retried on the next cycle.
-    """
-    pending = sorted(glob.glob(glob.escape(POLICY_RECOVERED_PREFIX) + "*.json"))
-    for path in pending + [POLICY_REFUSED_MARKER]:
-        state = _read_state(path)
-        if not state:
-            continue
-        if not state.get("refused_delivered"):
-            if not _deliver_alert("refused", state):
-                return
-            state["refused_delivered"] = True
-            _update_state(path, state)
-        if path == POLICY_REFUSED_MARKER:
-            continue
-        if not _deliver_alert("recovered", state):
-            return
+def _claim_alert_state():
+    """Let one worker at a time change the outage state and deliver its alerts."""
+    for _ in range(2):
         try:
-            os.unlink(path)
+            os.close(os.open(ALERT_CLAIM, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+            return True
+        except FileExistsError:
+            try:
+                age = time.time() - os.path.getmtime(ALERT_CLAIM)
+                if age < ALERT_CLAIM_STALE_SECONDS:
+                    return False
+                os.unlink(ALERT_CLAIM)  # left by a worker that died holding it
+            except OSError:
+                return False
+        except OSError:
+            return False
+    return False
+
+
+def _close_outage(state, tasks_count):
+    """Turn the marker into a pending confirmation after a successful sync."""
+    key = "".join(ch for ch in str(state["since"]) if ch.isalnum())
+    pending = f"{POLICY_RECOVERED_PREFIX}{key}.json"
+    try:
+        os.replace(POLICY_REFUSED_MARKER, pending)
+    except OSError:
+        return  # busy; the next successful sync retries
+    state["recovered_at"] = time.strftime("%Y-%m-%dT%H:%M:%S")
+    state["tasks"] = tasks_count
+    _update_state(pending, state)
+
+
+def _flush_alerts(refused_at=None, synced_tasks=None):
+    """Advance the outage state under the claim, then deliver alerts oldest first.
+
+    Apart from the marker's creation, every change to the outage state happens
+    here, so parallel workers never write the same file or open a second task.
+    A worker that finds the claim held leaves its work to the holder or to the
+    next cycle. Each event stays in its file until the channel accepts it.
+    """
+    if not _claim_alert_state():
+        return
+    try:
+        marker = _read_state(POLICY_REFUSED_MARKER)
+        if marker.get("since") and refused_at:
+            marker["refused_cycles"] = int(marker.get("refused_cycles", 1)) + 1
+            marker["last_refused_at"] = refused_at
+            _update_state(POLICY_REFUSED_MARKER, marker)
+        if marker.get("since") and synced_tasks is not None:
+            _close_outage(marker, synced_tasks)
+        pending = sorted(glob.glob(glob.escape(POLICY_RECOVERED_PREFIX) + "*.json"))
+        for path in pending + [POLICY_REFUSED_MARKER]:
+            state = _read_state(path)
+            if not state.get("since"):
+                continue  # absent, or its creator is still writing it
+            if not state.get("refused_delivered"):
+                if not _deliver_alert("refused", state):
+                    continue  # its confirmation must not arrive first
+                state["refused_delivered"] = True
+                _update_state(path, state)
+            if path != POLICY_REFUSED_MARKER and _deliver_alert("recovered", state):
+                try:
+                    os.unlink(path)
+                except OSError:
+                    pass
+    finally:
+        try:
+            os.unlink(ALERT_CLAIM)
         except OSError:
             pass
 
 
 def _record_policy_refusal(reason):
-    """Open an outage at the first refusal; repeated refusals only count cycles."""
+    """Open an outage at the first refusal; later refusals only count cycles."""
     now = time.strftime("%Y-%m-%dT%H:%M:%S")
+    refused_at = None
     try:
         fd = os.open(POLICY_REFUSED_MARKER, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
     except FileExistsError:
-        state = _read_state(POLICY_REFUSED_MARKER)
-        state["refused_cycles"] = int(state.get("refused_cycles", 1)) + 1
-        state["last_refused_at"] = now
-        _update_state(POLICY_REFUSED_MARKER, state)
+        refused_at = now  # the outage is already open; count this cycle
     except OSError as exc:
         logging.warning(
             "BRIDGE ALERT: cannot create %s: %s", POLICY_REFUSED_MARKER, exc
@@ -218,23 +266,7 @@ def _record_policy_refusal(reason):
         }
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump(state, f, ensure_ascii=False)
-    _flush_alerts()
-
-
-def _record_sync_recovery(tasks_count):
-    """Close the outage after a successful sync and deliver what is still pending."""
-    if os.path.exists(POLICY_REFUSED_MARKER):
-        state = _read_state(POLICY_REFUSED_MARKER)
-        key = "".join(ch for ch in str(state.get("since", "")) if ch.isalnum())
-        pending = f"{POLICY_RECOVERED_PREFIX}{key or int(time.time())}.json"
-        try:
-            os.replace(POLICY_REFUSED_MARKER, pending)
-        except OSError:
-            return  # busy or already moved; the next successful sync retries
-        state["recovered_at"] = time.strftime("%Y-%m-%dT%H:%M:%S")
-        state["tasks"] = tasks_count
-        _update_state(pending, state)
-    _flush_alerts()
+    _flush_alerts(refused_at=refused_at)
 
 
 def git_run(*args, cwd=None):
@@ -490,6 +522,7 @@ def main(progress_callback=None):
         logging.info("Skipped — another sync in progress")
         return
 
+    synced_tasks = None
     try:
         for cycle in range(1, MAX_DRAIN_CYCLES + 1):
             cycle_started_at = time.time()
@@ -584,7 +617,7 @@ def main(progress_callback=None):
             except OSError:
                 pass
             notify("info", f"BRIDGE: synced {tasks_count} tasks OK")
-            _record_sync_recovery(tasks_count)
+            synced_tasks = tasks_count
             break
 
     except Exception as e:
@@ -593,6 +626,8 @@ def main(progress_callback=None):
         logging.exception("bridge_push failed")
     finally:
         release_lock()
+        # After the lock: a slow alert channel must never hold up a sync.
+        _flush_alerts(synced_tasks=synced_tasks)
 
 
 if __name__ == "__main__":

@@ -5,6 +5,7 @@ the channel accepts it."""
 import json
 import sys
 import threading
+import time
 import types
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib.util import module_from_spec, spec_from_file_location
@@ -39,6 +40,7 @@ def worker(tmp_path, monkeypatch):
         "FAIL_COUNTER",
         "POLICY_REFUSED_MARKER",
         "POLICY_RECOVERED_PREFIX",
+        "ALERT_CLAIM",
     ):
         setattr(module, name, str(tmp_path / name.lower()))
     module.SERVER_DIR = str(tmp_path)
@@ -188,6 +190,14 @@ def test_refusal_never_delivered_is_sent_before_its_confirmation(
     assert _events(recorder) == ["refused", "recovered"]
 
 
+def test_marker_still_being_written_is_left_alone(worker, recorder, monkeypatch):
+    marker = Path(worker.POLICY_REFUSED_MARKER)
+    marker.touch()  # created by a parallel worker that has not written it yet
+    _refuse(monkeypatch)
+    worker.main()
+    assert marker.read_text(encoding="utf-8") == "" and _events(recorder) == []
+
+
 class FakeClickUp:
     """Just enough of the ClickUp v2 API, with an outage switch and a lost response."""
 
@@ -195,6 +205,7 @@ class FakeClickUp:
         self.tasks, self.comments = [], []
         self.down = False
         self.drop_next_create = False
+        self.list_delay = 0
         fake = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -220,7 +231,8 @@ class FakeClickUp:
                     task_id = self.path.split("/")[-2]
                     own = [c for c in fake.comments if c["task"] == task_id]
                     return self._reply(200, {"comments": own})
-                self._reply(200, {"tasks": fake.tasks, "last_page": True})
+                time.sleep(fake.list_delay)
+                self._reply(200, {"tasks": list(fake.tasks), "last_page": True})
 
             def do_POST(self):
                 if fake.down:
@@ -301,6 +313,22 @@ def test_clickup_lost_create_response_still_yields_one_task(
     task = clickup.tasks[0]
     assert task["name"].startswith("Мостът спря на ")
     assert task["assignees"] == [ASSIGNEE] and task["priority"] == 1
+
+
+def test_parallel_workers_open_one_clickup_task(worker, clickup, monkeypatch):
+    """Every write starts a worker during an outage; two retrying the same alert
+    at once must not both miss the task in the list and both create it."""
+    clickup.down = True
+    _refuse(monkeypatch)
+    worker.main()  # the outage is recorded, its alert not yet delivered
+    clickup.down = False
+    clickup.list_delay = 1.0
+    workers = [threading.Thread(target=worker.main) for _ in range(2)]
+    for thread in workers:
+        thread.start()
+    for thread in workers:
+        thread.join()
+    assert len(clickup.tasks) == 1
 
 
 def test_clickup_down_at_recovery_closes_the_same_task_later(
