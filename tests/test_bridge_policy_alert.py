@@ -1,7 +1,8 @@
 """Policy outage alerts: one once two refused cycles lie 25 minutes or more apart,
 silence while refusals repeat, one confirmation after the first successful sync,
 only a log line for an outage that syncs again sooner, and every alert retried
-until the channel accepts it."""
+until the channel accepts it. The silence watchdog: one task once 90 awake
+minutes pass without a sync, closed by the next sync."""
 
 import json
 import os
@@ -45,6 +46,7 @@ def worker(tmp_path, monkeypatch):
         "POLICY_REFUSED_MARKER",
         "POLICY_RECOVERED_PREFIX",
         "ALERT_CLAIM",
+        "SILENCE_STATE",
     ):
         setattr(module, name, str(tmp_path / name.lower()))
     module.SERVER_DIR = str(tmp_path)
@@ -558,3 +560,124 @@ def test_clickup_down_at_recovery_closes_the_same_task_later(
     assert len(clickup.tasks) == 1
     assert clickup.tasks[0]["status"] == {"status": "complete", "type": "closed"}
     assert len(clickup.comments) == 1 and worker.pending() == []
+
+
+def _block(worker, monkeypatch):
+    """Every cycle stops at the preflight, as with a blocked bridge repo."""
+    monkeypatch.setattr(worker, "preflight_git_check", lambda: (False, "test block"))
+
+
+def _unblock(worker, monkeypatch):
+    monkeypatch.setattr(worker, "preflight_git_check", lambda: (True, None))
+
+
+def _kinds(recorder):
+    return [(alert["event"], alert.get("kind")) for alert in _alerts(recorder)]
+
+
+def test_silence_alerts_after_90_awake_minutes_and_closes_on_sync(
+    worker, recorder, monkeypatch
+):
+    _allow(monkeypatch)
+    _run_at(worker, 0)
+    last_sync = float(Path(worker.LAST_SYNC).read_text(encoding="utf-8"))
+    _block(worker, monkeypatch)
+    for minutes in (30, 60, 89):
+        _run_at(worker, minutes)
+    assert _events(recorder) == []
+    _run_at(worker, 90)
+    assert _kinds(recorder) == [("refused", "silence")]
+    alert = _alerts(recorder)[0]
+    assert alert["since"] == time.strftime(
+        worker.TIME_FORMAT, time.localtime(last_sync)
+    )
+    assert "bridge_sync.log" in alert["text"]
+    _run_at(worker, 120)
+    assert _events(recorder) == ["refused"]
+
+    _unblock(worker, monkeypatch)
+    _run_at(worker, 150)
+    _run_at(worker, 180)
+    assert _kinds(recorder) == [("refused", "silence"), ("recovered", "silence")]
+
+
+def test_sleep_restarts_the_quiet_time(worker, recorder, monkeypatch):
+    _allow(monkeypatch)
+    _run_at(worker, 0)
+    _block(worker, monkeypatch)
+    _run_at(worker, 30)
+    woke = 30 + 8 * 60  # the first cycle after eight hours asleep
+    for minutes in (woke, woke + 30, woke + 60, woke + 89):
+        _run_at(worker, minutes)
+    assert _events(recorder) == []
+    _run_at(worker, woke + 90)
+    assert _kinds(recorder) == [("refused", "silence")]
+
+
+def test_confirmed_policy_outage_keeps_its_own_task(worker, recorder, monkeypatch):
+    _refuse(monkeypatch)
+    for minutes in range(0, 181, 30):
+        _run_at(worker, minutes)
+    _allow(monkeypatch)
+    _run_at(worker, 210)
+    assert _kinds(recorder) == [("refused", None), ("recovered", None)]
+
+
+def test_unconfirmed_refusal_does_not_hide_a_blocked_bridge(
+    worker, recorder, monkeypatch
+):
+    _refuse(monkeypatch)
+    _run_at(worker, 0)
+    _allow(monkeypatch)
+    _block(worker, monkeypatch)
+    for minutes in (30, 60, 90):
+        _run_at(worker, minutes)
+    assert _kinds(recorder) == [("refused", "silence")]
+
+
+def test_rejected_silence_alert_is_retried_and_never_closed_first(
+    worker, recorder, monkeypatch
+):
+    recorder.down.write_text("refused", encoding="utf-8")  # confirmations pass
+    _allow(monkeypatch)
+    _run_at(worker, 0)
+    _block(worker, monkeypatch)
+    for minutes in (30, 60, 90, 120):
+        _run_at(worker, minutes)
+    _unblock(worker, monkeypatch)
+    _run_at(worker, 150)
+    assert _events(recorder) == [], "no confirmation before its alert"
+    recorder.down.unlink()
+    _run_at(worker, 180)
+    _run_at(worker, 210)
+    assert _kinds(recorder) == [("refused", "silence"), ("recovered", "silence")]
+    assert _alerts(recorder)[1]["recovered_at"].endswith("T07:30:00")
+
+
+def test_failing_silence_check_never_stops_the_worker(
+    worker, recorder, monkeypatch, caplog
+):
+    def broken():
+        raise RuntimeError("test failure")
+
+    monkeypatch.setattr(worker, "_watch_silence", broken)
+    _allow(monkeypatch)
+    with caplog.at_level("INFO"):
+        _run_at(worker, 0)
+    assert Path(worker.LAST_SYNC).exists() and not Path(worker.ALERT_CLAIM).exists()
+    logged = [r.getMessage() for r in caplog.records]
+    assert "BRIDGE SILENCE check failed" in logged
+
+
+def test_clickup_silence_task_opens_once_and_closes(worker, clickup, monkeypatch):
+    _allow(monkeypatch)
+    _run_at(worker, 0)
+    _block(worker, monkeypatch)
+    for minutes in (30, 60, 90, 120):
+        _run_at(worker, minutes)
+    assert [t["status"]["type"] for t in clickup.tasks] == ["open"]
+    assert clickup.tasks[0]["name"].startswith("Мостът спря на ")
+    _unblock(worker, monkeypatch)
+    _run_at(worker, 150)
+    assert len(clickup.tasks) == 1 and len(clickup.comments) == 1
+    assert clickup.tasks[0]["status"] == {"status": "complete", "type": "closed"}
