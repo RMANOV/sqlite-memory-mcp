@@ -2,7 +2,8 @@
 silence while refusals repeat, one confirmation after the first successful sync,
 only a log line for an outage that syncs again sooner, and every alert retried
 until the channel accepts it. The silence watchdog: one task once 90 awake
-minutes pass without a sync, closed by the next sync."""
+minutes pass without a sync, closed by the next sync, checked when a run starts
+as well as after its alert pass."""
 
 import json
 import os
@@ -667,6 +668,21 @@ def test_failing_silence_check_never_stops_the_worker(
     assert Path(worker.LAST_SYNC).exists() and not Path(worker.ALERT_CLAIM).exists()
     logged = [r.getMessage() for r in caplog.records]
     assert "BRIDGE SILENCE check failed" in logged
+
+
+def test_runs_that_never_reach_their_end_still_alert(worker, recorder, monkeypatch):
+    """A run that hangs, or that the scheduler stops at its time limit, never
+    reaches its alert pass; the check at the start of each run still sees it."""
+    _allow(monkeypatch)
+    _run_at(worker, 0)
+    monkeypatch.setattr(worker, "_flush_alerts", lambda **kwargs: None)
+    _block(worker, monkeypatch)
+    for minutes in (30, 60, 89):
+        _run_at(worker, minutes)
+    assert _events(recorder) == []
+    _run_at(worker, 90)
+    assert _kinds(recorder) == [("refused", "silence")]
+    assert not Path(worker.ALERT_CLAIM).exists()
 
 
 def test_clickup_silence_task_opens_once_and_closes(worker, clickup, monkeypatch):

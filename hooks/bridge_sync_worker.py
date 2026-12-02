@@ -12,7 +12,9 @@ through the optional bridge-alert.json channel command; an alert the channel did
 not accept is retried on the next cycle. One worker at a time delivers, after
 the sync lock is released.
 Whatever else stops the bridge, a silence alert opens one task once no sync has
-succeeded for 90 minutes of awake time, and closes it after the next sync.
+succeeded for 90 minutes of awake time, and closes it after the next sync. It is
+checked when a run starts and again after its alert pass, so a run that hangs or
+is stopped at the time limit still leaves the silence for the next run to see.
 
 ARCHITECTURE NOTE — NOT a duplicate of ../bridge_sync_worker.py (authoritative sync engine):
   - THIS file: orchestration wrapper — locking, failure counter, notifications,
@@ -274,7 +276,8 @@ def _close_outage(state, tasks_count):
 def _watch_silence():
     """Alert once no sync has succeeded for SILENCE_ALERT_SECONDS of awake time.
 
-    Runs at the end of every alert pass, under the claim. Any change of LAST_SYNC
+    Runs under the claim when a run starts and again at the end of its alert
+    pass. Any change of LAST_SYNC
     counts as a sync, whichever worker wrote it. A pause longer than
     SILENCE_GAP_SECONDS since the previous check means sleep or power off, so the
     quiet time starts again. A confirmed policy outage keeps its own task. An open
@@ -325,6 +328,21 @@ def _watch_silence():
     if outage:
         new_state["outage"] = outage
     _write_state(SILENCE_STATE, new_state)
+
+
+def _check_silence():
+    """_watch_silence for a caller that holds the claim; it logs instead of raising."""
+    try:
+        _watch_silence()
+    except Exception:  # the watchdog must never stop the alerts or the worker
+        logging.exception("BRIDGE SILENCE check failed")
+
+
+def _release_alert_claim():
+    try:
+        os.unlink(ALERT_CLAIM)
+    except OSError:
+        pass
 
 
 def _flush_alerts(refused_at=None, synced_tasks=None):
@@ -382,15 +400,9 @@ def _flush_alerts(refused_at=None, synced_tasks=None):
                     os.unlink(path)
                 except OSError:
                     pass
-        try:
-            _watch_silence()
-        except Exception:  # the watchdog must never stop the alerts or the worker
-            logging.exception("BRIDGE SILENCE check failed")
+        _check_silence()
     finally:
-        try:
-            os.unlink(ALERT_CLAIM)
-        except OSError:
-            pass
+        _release_alert_claim()
 
 
 def _record_policy_refusal(reason):
@@ -637,6 +649,14 @@ def main(progress_callback=None):
                 progress_callback(pct, label)
             except Exception:
                 pass  # UI callback failure must not break sync
+
+    # The silence check also comes first: a run that hangs, or that the scheduler
+    # stops at its time limit, never reaches its alert pass at the end.
+    if _claim_alert_state():
+        try:
+            _check_silence()
+        finally:
+            _release_alert_claim()
 
     # No persistent lock, repo recovery or DB-opening tool before authority.
     try:
