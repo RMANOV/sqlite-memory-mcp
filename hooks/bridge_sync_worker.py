@@ -208,7 +208,8 @@ def _flush_alerts(refused_at=None, synced_tasks=None):
     """Advance the outage state under the claim, then deliver alerts oldest first.
 
     Apart from the marker's creation, every change to the outage state happens
-    here, so parallel workers never write the same file or open a second task.
+    here, so parallel workers take turns instead of writing the same file or
+    opening a second task.
     A worker that finds the claim held leaves its work to the holder or to the
     next cycle. Each event stays in its file until the channel accepts it.
     """

@@ -15,8 +15,8 @@ project uses semantic-ish versioning on the `3.x` line.
   `.bridge_policy_recovered-*.json`) until the channel accepts it, so a lost
   response or an unavailable channel is retried on the next cycle. One worker
   at a time changes that state and delivers, after the sync lock is released,
-  so parallel workers never open a second task and a slow channel never delays
-  a sync. `hooks/bridge_alert_clickup.py` is a ready channel: one task per outage,
+  so parallel workers take turns instead of opening a second task, and a slow
+  channel does not hold the sync lock. `hooks/bridge_alert_clickup.py` is a ready channel: one task per outage,
   looked up by name before it is created, closed after recovery. Delivery pipes
   a JSON payload to the `argv` command in `bridge-alert.json` beside the bridge
   policy (`SQLITE_MEMORY_BRIDGE_ALERT` overrides the path); without that file the alert
