@@ -262,6 +262,24 @@ def test_unreadable_outage_times_alert_rather_than_stay_silent(worker, recorder)
     assert _events(recorder) == ["refused"]
 
 
+def test_task_opened_below_the_threshold_still_gets_its_confirmation(
+    worker, recorder, monkeypatch
+):
+    """The earlier code delivered the refusal at the first refused cycle."""
+    state = {
+        "since": "2026-12-03T05:00:00",
+        "last_refused_at": "2026-12-03T05:00:00",
+        "refused_cycles": 1,
+        "reason": "x",
+        "refused_delivered": True,
+    }
+    Path(worker.POLICY_REFUSED_MARKER).write_text(json.dumps(state), encoding="utf-8")
+    _allow(monkeypatch)
+    _run_at(worker, 10)
+    assert _events(recorder) == ["recovered"]
+    assert not Path(worker.POLICY_REFUSED_MARKER).exists() and worker.pending() == []
+
+
 def _worker_process(worker, tmp_path, script, *args):
     """Run `script` in a new Python process on the worker's state files."""
     path = tmp_path / "worker_process.py"
