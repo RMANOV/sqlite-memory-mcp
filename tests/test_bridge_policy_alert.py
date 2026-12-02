@@ -403,14 +403,14 @@ def test_clickup_lost_create_response_still_yields_one_task(
 
 
 def test_parallel_workers_open_one_clickup_task(worker, clickup, monkeypatch):
-    """Every write starts a worker during an outage; two retrying the same alert
+    """Every write starts a worker during an outage; two delivering the same alert
     at once must not both miss the task in the list and both create it."""
     clickup.down = True
     _refuse(monkeypatch)
     worker.main()  # the outage is recorded, its alert not yet delivered
     clickup.down = False
     clickup.list_delay = 1.0
-    workers = [threading.Thread(target=worker.main) for _ in range(2)]
+    workers = [threading.Thread(target=worker._flush_alerts) for _ in range(2)]
     for thread in workers:
         thread.start()
     for thread in workers:
