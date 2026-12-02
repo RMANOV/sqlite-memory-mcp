@@ -1,6 +1,7 @@
-"""Policy outage alerts: one at the first refusal, silence while refusals repeat,
-one confirmation after the first successful sync, and every alert retried until
-the channel accepts it."""
+"""Policy outage alerts: one once two refused cycles lie 25 minutes or more apart,
+silence while refusals repeat, one confirmation after the first successful sync,
+only a log line for an outage that syncs again sooner, and every alert retried
+until the channel accepts it."""
 
 import json
 import os
@@ -20,6 +21,7 @@ import bridge_policy
 ROOT = Path(__file__).resolve().parent.parent
 CLICKUP_SENDER = ROOT / "hooks" / "bridge_alert_clickup.py"
 ASSIGNEE = 123456  # synthetic user id; the fake ClickUp accepts any
+START = time.mktime(time.strptime("2026-12-03T05:00:00", "%Y-%m-%dT%H:%M:%S"))
 
 
 class _Tool:
@@ -57,7 +59,17 @@ def worker(tmp_path, monkeypatch):
         types.SimpleNamespace(bridge_push=_Tool(lambda tag="shared": pushed)),
     )
     module.pending = lambda: sorted(tmp_path.glob("policy_recovered_prefix*.json"))
+    module.clock = START
+    module._now = lambda: time.strftime(
+        module.TIME_FORMAT, time.localtime(module.clock)
+    )
     return module
+
+
+def _run_at(worker, minutes, seconds=0):
+    """One worker cycle at the given time after the first one."""
+    worker.clock = START + minutes * 60 + seconds
+    worker.main()
 
 
 def _use_channel(tmp_path, monkeypatch, argv):
@@ -115,23 +127,24 @@ def _allow(monkeypatch):
 
 def test_one_alert_per_outage_and_one_confirmation(worker, recorder, monkeypatch):
     _refuse(monkeypatch)
-    for _ in range(3):
-        worker.main()
+    for minutes in (0, 30, 60):
+        _run_at(worker, minutes)
     assert _events(recorder) == ["refused"]
     assert "missing or invalid global policy" in _alerts(recorder)[0]["reason"]
     marker = Path(worker.POLICY_REFUSED_MARKER)
     assert json.loads(marker.read_text(encoding="utf-8"))["refused_cycles"] == 3
 
     _allow(monkeypatch)
-    worker.main()
-    worker.main()
+    _run_at(worker, 90)
+    _run_at(worker, 120)
     assert _events(recorder) == ["refused", "recovered"]
     recovered = _alerts(recorder)[1]
     assert recovered["refused_cycles"] == 3 and recovered["tasks"] == 7
     assert not marker.exists() and worker.pending() == []
 
     _refuse(monkeypatch)
-    worker.main()
+    _run_at(worker, 150)
+    _run_at(worker, 180)
     assert _events(recorder) == ["refused", "recovered", "refused"]
 
 
@@ -143,41 +156,79 @@ def test_normal_sync_sends_nothing(worker, recorder, monkeypatch):
     assert not Path(worker.POLICY_REFUSED_MARKER).exists() and worker.pending() == []
 
 
+def test_single_refused_cycle_is_only_logged(worker, recorder, monkeypatch, caplog):
+    _refuse(monkeypatch)
+    _run_at(worker, 0)
+    _allow(monkeypatch)
+    with caplog.at_level("INFO"):
+        _run_at(worker, 30)
+    assert _events(recorder) == []
+    assert not Path(worker.POLICY_REFUSED_MARKER).exists() and worker.pending() == []
+    logged = [r.getMessage() for r in caplog.records]
+    assert sum(m.startswith("BRIDGE ALERT not needed") for m in logged) == 1
+
+
+@pytest.mark.parametrize(
+    "second, alerts", [((24, 59), []), ((25, 0), ["refused"])], ids=["24m59s", "25m00s"]
+)
+def test_alert_waits_25_minutes_from_the_first_refusal(
+    worker, recorder, monkeypatch, second, alerts
+):
+    _refuse(monkeypatch)
+    _run_at(worker, 0)
+    _run_at(worker, *second)
+    assert _events(recorder) == alerts
+
+
+def test_sync_between_two_refusals_starts_a_new_outage(worker, recorder, monkeypatch):
+    _refuse(monkeypatch)
+    _run_at(worker, 0)
+    _allow(monkeypatch)
+    _run_at(worker, 10)
+    _refuse(monkeypatch)
+    _run_at(worker, 30)  # 30 minutes after the first refusal, but a new outage
+    _run_at(worker, 54, 59)
+    assert _events(recorder) == []
+    _run_at(worker, 55)
+    assert _events(recorder) == ["refused"]
+    assert _alerts(recorder)[0]["since"].endswith("T05:30:00")
+
+
 def test_without_channel_alert_is_logged_once(worker, tmp_path, monkeypatch, caplog):
     monkeypatch.setenv("SQLITE_MEMORY_BRIDGE_ALERT", str(tmp_path / "absent.json"))
     _refuse(monkeypatch)
     with caplog.at_level("INFO"):
-        worker.main()
-        worker.main()
+        for minutes in (0, 30, 60):
+            _run_at(worker, minutes)
     logged = [r.getMessage() for r in caplog.records]
     assert sum("no channel configured" in m for m in logged) == 1
     assert any(m.startswith("BRIDGE ALERT refused") for m in logged)
 
     _allow(monkeypatch)
-    worker.main()
+    _run_at(worker, 90)
     assert not Path(worker.POLICY_REFUSED_MARKER).exists() and worker.pending() == []
 
 
 def test_rejected_alerts_are_retried_until_accepted(worker, recorder, monkeypatch):
     recorder.down.touch()
     _refuse(monkeypatch)
-    worker.main()
-    worker.main()
+    _run_at(worker, 0)
+    _run_at(worker, 30)
     assert _events(recorder) == []
     recorder.down.unlink()
-    worker.main()
-    worker.main()
+    _run_at(worker, 60)
+    _run_at(worker, 90)
     assert _events(recorder) == ["refused"]
 
     recorder.down.touch()
     _allow(monkeypatch)
-    worker.main()
-    worker.main()
+    _run_at(worker, 120)
+    _run_at(worker, 150)
     assert Path(worker.LAST_SYNC).exists(), "a failing channel must not stop the sync"
     assert _events(recorder) == ["refused"] and len(worker.pending()) == 1
     recorder.down.unlink()
-    worker.main()
-    worker.main()
+    _run_at(worker, 180)
+    _run_at(worker, 210)
     assert _events(recorder) == ["refused", "recovered"] and worker.pending() == []
 
 
@@ -186,12 +237,13 @@ def test_refusal_never_delivered_is_sent_before_its_confirmation(
 ):
     recorder.down.write_text("refused", encoding="utf-8")  # confirmations pass
     _refuse(monkeypatch)
-    worker.main()
+    _run_at(worker, 0)
+    _run_at(worker, 30)
     _allow(monkeypatch)
-    worker.main()
+    _run_at(worker, 60)
     assert _events(recorder) == []
     recorder.down.unlink()
-    worker.main()
+    _run_at(worker, 90)
     assert _events(recorder) == ["refused", "recovered"]
 
 
@@ -201,6 +253,84 @@ def test_refusal_counted_after_recovery_does_not_reopen_the_outage(worker, recor
     worker._flush_alerts(refused_at="2026-12-02T10:00:00")
     assert not Path(worker.POLICY_REFUSED_MARKER).exists()
     assert _events(recorder) == []
+
+
+def test_unreadable_outage_times_alert_rather_than_stay_silent(worker, recorder):
+    state = {"since": "?", "last_refused_at": "?", "refused_cycles": 2, "reason": "x"}
+    Path(worker.POLICY_REFUSED_MARKER).write_text(json.dumps(state), encoding="utf-8")
+    worker._flush_alerts()
+    assert _events(recorder) == ["refused"]
+
+
+def test_task_opened_below_the_threshold_still_gets_its_confirmation(
+    worker, recorder, monkeypatch
+):
+    """The earlier code delivered the refusal at the first refused cycle."""
+    state = {
+        "since": "2026-12-03T05:00:00",
+        "last_refused_at": "2026-12-03T05:00:00",
+        "refused_cycles": 1,
+        "reason": "x",
+        "refused_delivered": True,
+    }
+    Path(worker.POLICY_REFUSED_MARKER).write_text(json.dumps(state), encoding="utf-8")
+    _allow(monkeypatch)
+    _run_at(worker, 10)
+    assert _events(recorder) == ["recovered"]
+    assert not Path(worker.POLICY_REFUSED_MARKER).exists() and worker.pending() == []
+
+
+def _worker_process(worker, tmp_path, script, *args):
+    """Run `script` in a new Python process on the worker's state files."""
+    path = tmp_path / "worker_process.py"
+    path.write_text(script, encoding="utf-8")
+    return subprocess.run(
+        [
+            sys.executable,
+            str(path),
+            str(ROOT / "hooks" / "bridge_sync_worker.py"),
+            worker.POLICY_REFUSED_MARKER,
+            worker.ALERT_CLAIM,
+            worker.POLICY_RECOVERED_PREFIX,
+            *args,
+        ],
+        capture_output=True,
+        timeout=60,
+    )
+
+
+# A restarted worker: a new process records one refusal at the given time. It
+# delivers and logs, so its log goes nowhere instead of the real bridge log.
+RESTARTED_WORKER = """
+import logging, sys
+from importlib.util import module_from_spec, spec_from_file_location
+
+logging.getLogger().addHandler(logging.NullHandler())
+source, marker, claim, prefix, now = sys.argv[1:6]
+spec = spec_from_file_location("restarted_bridge_worker", source)
+module = module_from_spec(spec)
+spec.loader.exec_module(module)
+module.POLICY_REFUSED_MARKER, module.ALERT_CLAIM = marker, claim
+module.POLICY_RECOVERED_PREFIX = prefix
+module._now = lambda: now
+module._record_policy_refusal("missing or invalid global policy: test")
+"""
+
+
+def test_pending_threshold_survives_a_worker_restart(
+    worker, recorder, monkeypatch, tmp_path
+):
+    _refuse(monkeypatch)
+    _run_at(worker, 0)
+    later = time.strftime(worker.TIME_FORMAT, time.localtime(START + 25 * 60))
+    run = _worker_process(worker, tmp_path, RESTARTED_WORKER, later)
+    assert run.returncode == 0, run.stderr.decode("utf-8", "replace")
+    assert _events(recorder) == ["refused"]
+    _run_at(worker, 30)  # counted, not sent again
+    _allow(monkeypatch)
+    _run_at(worker, 60)
+    assert _events(recorder) == ["refused", "recovered"]
+    assert _alerts(recorder)[1]["refused_cycles"] == 3
 
 
 # Runs the worker in its own process and kills it (os._exit, no cleanup) inside
@@ -239,21 +369,7 @@ module._record_policy_refusal("missing or invalid global policy: test")
 
 
 def _kill_worker_while_writing(worker, tmp_path, kill_at):
-    script = tmp_path / "killed_worker.py"
-    script.write_text(KILLED_WORKER, encoding="utf-8")
-    run = subprocess.run(
-        [
-            sys.executable,
-            str(script),
-            str(ROOT / "hooks" / "bridge_sync_worker.py"),
-            worker.POLICY_REFUSED_MARKER,
-            worker.ALERT_CLAIM,
-            worker.POLICY_RECOVERED_PREFIX,
-            str(kill_at),
-        ],
-        capture_output=True,
-        timeout=60,
-    )
+    run = _worker_process(worker, tmp_path, KILLED_WORKER, str(kill_at))
     assert run.returncode == 9, run.stderr.decode("utf-8", "replace")
 
 
@@ -263,8 +379,8 @@ def test_stop_while_opening_an_outage_still_alerts_once(
     _kill_worker_while_writing(worker, tmp_path, kill_at=1)
     assert not Path(worker.POLICY_REFUSED_MARKER).exists(), "no half marker"
     _refuse(monkeypatch)
-    worker.main()
-    worker.main()
+    _run_at(worker, 0)
+    _run_at(worker, 30)
     assert _events(recorder) == ["refused"]
 
 
@@ -272,15 +388,15 @@ def test_stop_while_counting_a_refusal_keeps_the_outage(
     worker, recorder, monkeypatch, tmp_path
 ):
     _refuse(monkeypatch)
-    worker.main()
+    _run_at(worker, 0)
     _kill_worker_while_writing(worker, tmp_path, kill_at=2)  # dies in the count
     claim = Path(worker.ALERT_CLAIM)
     assert claim.exists(), "the stopped worker held the claim"
     expired = time.time() - worker.ALERT_CLAIM_STALE_SECONDS - 1
     os.utime(claim, (expired, expired))
-    worker.main()
+    _run_at(worker, 30)
     _allow(monkeypatch)
-    worker.main()
+    _run_at(worker, 60)
     assert _events(recorder) == ["refused", "recovered"]
     assert _alerts(recorder)[1]["refused_cycles"] == 2 and worker.pending() == []
 
@@ -390,12 +506,14 @@ def test_clickup_lost_create_response_still_yields_one_task(
 ):
     clickup.drop_next_create = True
     _refuse(monkeypatch)
-    worker.main()
+    _run_at(worker, 0)
+    assert clickup.tasks == [], "a single refused cycle opens no task"
+    _run_at(worker, 30)
     assert len(clickup.tasks) == 1
     marker = json.loads(Path(worker.POLICY_REFUSED_MARKER).read_text(encoding="utf-8"))
     assert marker["refused_delivered"] is False, "a lost response must stay pending"
-    worker.main()
-    worker.main()
+    _run_at(worker, 60)
+    _run_at(worker, 90)
     assert len(clickup.tasks) == 1
     task = clickup.tasks[0]
     assert task["name"].startswith("Мостът спря на ")
@@ -407,7 +525,8 @@ def test_parallel_workers_open_one_clickup_task(worker, clickup, monkeypatch):
     at once must not both miss the task in the list and both create it."""
     clickup.down = True
     _refuse(monkeypatch)
-    worker.main()  # the outage is recorded, its alert not yet delivered
+    _run_at(worker, 0)
+    _run_at(worker, 30)  # the alert is due but not yet delivered
     clickup.down = False
     clickup.list_delay = 1.0
     workers = [threading.Thread(target=worker._flush_alerts) for _ in range(2)]
@@ -422,19 +541,20 @@ def test_clickup_down_at_recovery_closes_the_same_task_later(
     worker, clickup, monkeypatch
 ):
     _refuse(monkeypatch)
-    worker.main()
+    _run_at(worker, 0)
+    _run_at(worker, 30)
     assert [t["status"]["type"] for t in clickup.tasks] == ["open"]
 
     clickup.down = True
     _allow(monkeypatch)
-    worker.main()
+    _run_at(worker, 60)
     assert Path(worker.LAST_SYNC).exists()
     assert [t["status"]["type"] for t in clickup.tasks] == ["open"]
     assert len(worker.pending()) == 1
 
     clickup.down = False
-    worker.main()
-    worker.main()
+    _run_at(worker, 90)
+    _run_at(worker, 120)
     assert len(clickup.tasks) == 1
     assert clickup.tasks[0]["status"] == {"status": "complete", "type": "closed"}
     assert len(clickup.comments) == 1 and worker.pending() == []
