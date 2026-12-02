@@ -3,6 +3,8 @@ one confirmation after the first successful sync, and every alert retried until
 the channel accepts it."""
 
 import json
+import os
+import subprocess
 import sys
 import threading
 import time
@@ -193,12 +195,94 @@ def test_refusal_never_delivered_is_sent_before_its_confirmation(
     assert _events(recorder) == ["refused", "recovered"]
 
 
-def test_marker_still_being_written_is_left_alone(worker, recorder, monkeypatch):
-    marker = Path(worker.POLICY_REFUSED_MARKER)
-    marker.touch()  # created by a parallel worker that has not written it yet
+def test_refusal_counted_after_recovery_does_not_reopen_the_outage(worker, recorder):
+    """A refusal that found the marker may reach the claim only after a recovery
+    removed it; counting it must not leave a marker without a start time."""
+    worker._flush_alerts(refused_at="2026-12-02T10:00:00")
+    assert not Path(worker.POLICY_REFUSED_MARKER).exists()
+    assert _events(recorder) == []
+
+
+# Runs the worker in its own process and kills it (os._exit, no cleanup) inside
+# the Nth state-file write, after part of the JSON has reached the disk.
+KILLED_WORKER = """
+import json, os, sys, types
+from importlib.util import module_from_spec, spec_from_file_location
+
+source, marker, claim, prefix, kill_at = sys.argv[1:6]
+spec = spec_from_file_location("killed_bridge_worker", source)
+module = module_from_spec(spec)
+spec.loader.exec_module(module)
+module.POLICY_REFUSED_MARKER, module.ALERT_CLAIM = marker, claim
+module.POLICY_RECOVERED_PREFIX = prefix
+calls = []
+
+
+def dump(obj, f, **kwargs):
+    calls.append(obj)
+    if len(calls) < int(kill_at):
+        return json.dump(obj, f, **kwargs)
+    f.write(json.dumps(obj, **kwargs)[:20])
+    f.flush()
+    os._exit(9)
+
+
+module.json = types.SimpleNamespace(
+    dump=dump,
+    dumps=json.dumps,
+    load=json.load,
+    loads=json.loads,
+    JSONDecodeError=json.JSONDecodeError,
+)
+module._record_policy_refusal("missing or invalid global policy: test")
+"""
+
+
+def _kill_worker_while_writing(worker, tmp_path, kill_at):
+    script = tmp_path / "killed_worker.py"
+    script.write_text(KILLED_WORKER, encoding="utf-8")
+    run = subprocess.run(
+        [
+            sys.executable,
+            str(script),
+            str(ROOT / "hooks" / "bridge_sync_worker.py"),
+            worker.POLICY_REFUSED_MARKER,
+            worker.ALERT_CLAIM,
+            worker.POLICY_RECOVERED_PREFIX,
+            str(kill_at),
+        ],
+        capture_output=True,
+        timeout=60,
+    )
+    assert run.returncode == 9, run.stderr.decode("utf-8", "replace")
+
+
+def test_stop_while_opening_an_outage_still_alerts_once(
+    worker, recorder, monkeypatch, tmp_path
+):
+    _kill_worker_while_writing(worker, tmp_path, kill_at=1)
+    assert not Path(worker.POLICY_REFUSED_MARKER).exists(), "no half marker"
     _refuse(monkeypatch)
     worker.main()
-    assert marker.read_text(encoding="utf-8") == "" and _events(recorder) == []
+    worker.main()
+    assert _events(recorder) == ["refused"]
+
+
+def test_stop_while_counting_a_refusal_keeps_the_outage(
+    worker, recorder, monkeypatch, tmp_path
+):
+    _refuse(monkeypatch)
+    worker.main()
+    _kill_worker_while_writing(worker, tmp_path, kill_at=2)  # dies in the count
+    claim = Path(worker.ALERT_CLAIM)
+    assert claim.exists(), "the stopped worker held the claim"
+    expired = time.time() - worker.ALERT_CLAIM_STALE_SECONDS - 1
+    os.utime(claim, (expired, expired))
+    worker.main()
+    _allow(monkeypatch)
+    worker.main()
+    assert _events(recorder) == ["refused", "recovered"]
+    assert _alerts(recorder)[1]["refused_cycles"] == 2 and worker.pending() == []
 
 
 class FakeClickUp:

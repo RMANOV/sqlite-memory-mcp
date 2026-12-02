@@ -28,6 +28,7 @@ import os
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 import asyncio
 import inspect
@@ -161,15 +162,38 @@ def _read_state(path):
         return {}
 
 
-def _update_state(path, state):
-    """Rewrite an existing state file; never re-create one that moved meanwhile."""
+def _write_state(path, state, exclusive=False):
+    """Write a whole state file through a temporary file in the same folder.
+
+    A worker stopped mid-write leaves the previous file, never half of one.
+    With exclusive=True the file is published only while it does not exist.
+    Returns False when nothing was published.
+    """
+    tmp = None
     try:
-        with open(path, "r+", encoding="utf-8") as f:
-            f.seek(0)
-            f.truncate()
+        fd, tmp = tempfile.mkstemp(
+            prefix=".bridge_alert-", suffix=".tmp", dir=os.path.dirname(path)
+        )
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump(state, f, ensure_ascii=False)
-    except OSError:
-        pass
+            f.flush()
+            os.fsync(f.fileno())
+        if exclusive:
+            os.link(tmp, path)  # refuses an existing file
+        else:
+            os.replace(tmp, path)
+        return True
+    except FileExistsError:
+        return False
+    except OSError as exc:
+        logging.warning("BRIDGE ALERT: cannot write %s: %s", path, exc)
+        return False
+    finally:
+        if tmp:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
 
 
 def _claim_alert_state():
@@ -192,16 +216,16 @@ def _claim_alert_state():
 
 
 def _close_outage(state, tasks_count):
-    """Turn the marker into a pending confirmation after a successful sync."""
+    """Hand the outage over to a pending confirmation after a successful sync."""
     key = "".join(ch for ch in str(state["since"]) if ch.isalnum())
-    pending = f"{POLICY_RECOVERED_PREFIX}{key}.json"
-    try:
-        os.replace(POLICY_REFUSED_MARKER, pending)
-    except OSError:
-        return  # busy; the next successful sync retries
-    state["recovered_at"] = time.strftime("%Y-%m-%dT%H:%M:%S")
-    state["tasks"] = tasks_count
-    _update_state(pending, state)
+    pending = dict(
+        state, recovered_at=time.strftime("%Y-%m-%dT%H:%M:%S"), tasks=tasks_count
+    )
+    if _write_state(f"{POLICY_RECOVERED_PREFIX}{key}.json", pending):
+        try:
+            os.unlink(POLICY_REFUSED_MARKER)
+        except OSError:
+            pass  # a later sync repeats the hand-over; ClickUp skips a closed task
 
 
 def _flush_alerts(refused_at=None, synced_tasks=None):
@@ -220,19 +244,19 @@ def _flush_alerts(refused_at=None, synced_tasks=None):
         if marker.get("since") and refused_at:
             marker["refused_cycles"] = int(marker.get("refused_cycles", 1)) + 1
             marker["last_refused_at"] = refused_at
-            _update_state(POLICY_REFUSED_MARKER, marker)
+            _write_state(POLICY_REFUSED_MARKER, marker)
         if marker.get("since") and synced_tasks is not None:
             _close_outage(marker, synced_tasks)
         pending = sorted(glob.glob(glob.escape(POLICY_RECOVERED_PREFIX) + "*.json"))
         for path in pending + [POLICY_REFUSED_MARKER]:
             state = _read_state(path)
             if not state.get("since"):
-                continue  # absent, or its creator is still writing it
+                continue  # absent or unreadable
             if not state.get("refused_delivered"):
                 if not _deliver_alert("refused", state):
                     continue  # its confirmation must not arrive first
                 state["refused_delivered"] = True
-                _update_state(path, state)
+                _write_state(path, state)
             if path != POLICY_REFUSED_MARKER and _deliver_alert("recovered", state):
                 try:
                     os.unlink(path)
@@ -248,26 +272,16 @@ def _flush_alerts(refused_at=None, synced_tasks=None):
 def _record_policy_refusal(reason):
     """Open an outage at the first refusal; later refusals only count cycles."""
     now = time.strftime("%Y-%m-%dT%H:%M:%S")
-    refused_at = None
-    try:
-        fd = os.open(POLICY_REFUSED_MARKER, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-    except FileExistsError:
-        refused_at = now  # the outage is already open; count this cycle
-    except OSError as exc:
-        logging.warning(
-            "BRIDGE ALERT: cannot create %s: %s", POLICY_REFUSED_MARKER, exc
-        )
-    else:
-        state = {
-            "since": now,
-            "last_refused_at": now,
-            "refused_cycles": 1,
-            "reason": reason,
-            "refused_delivered": False,
-        }
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            json.dump(state, f, ensure_ascii=False)
-    _flush_alerts(refused_at=refused_at)
+    state = {
+        "since": now,
+        "last_refused_at": now,
+        "refused_cycles": 1,
+        "reason": reason,
+        "refused_delivered": False,
+    }
+    opened = _write_state(POLICY_REFUSED_MARKER, state, exclusive=True)
+    # Not opened: the outage already is, so this cycle is only counted.
+    _flush_alerts(refused_at=None if opened else now)
 
 
 def git_run(*args, cwd=None):
