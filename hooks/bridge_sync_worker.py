@@ -11,6 +11,8 @@ successful sync; an outage that syncs again sooner is only logged. Alerts go
 through the optional bridge-alert.json channel command; an alert the channel did
 not accept is retried on the next cycle. One worker at a time delivers, after
 the sync lock is released.
+Whatever else stops the bridge, a silence alert opens one task once no sync has
+succeeded for 90 minutes of awake time, and closes it after the next sync.
 
 ARCHITECTURE NOTE — NOT a duplicate of ../bridge_sync_worker.py (authoritative sync engine):
   - THIS file: orchestration wrapper — locking, failure counter, notifications,
@@ -57,6 +59,13 @@ ALERT_CLAIM_STALE_SECONDS = 300
 # The refusal alert waits until the refused cycles span this long, so a single
 # refused cycle (a network blip during the GitHub check) never opens a task.
 ALERT_MIN_OUTAGE_SECONDS = 25 * 60
+# Silence watchdog: no successful sync for this long while awake opens one task,
+# whatever stopped the sync (a failing import, a blocked bridge repo, ...).
+SILENCE_STATE = os.path.expanduser("~/.claude/memory/.bridge_silence")
+SILENCE_ALERT_SECONDS = 90 * 60
+# BridgeSync30m runs the worker every 30 minutes, so a longer pause between two
+# checks means sleep or power off; the quiet time starts again after it.
+SILENCE_GAP_SECONDS = 45 * 60
 TIME_FORMAT = "%Y-%m-%dT%H:%M:%S"
 MAX_FAILURES = 2  # warning threshold only; auto-sync keeps retrying
 MAX_DRAIN_CYCLES = 3
@@ -99,6 +108,18 @@ def _alert_config_path():
 
 def _alert_text(event, state):
     host = socket.gethostname()
+    if state.get("kind") == "silence":
+        if event == "refused":
+            return (
+                f"Мостът не е синхронизирал на {host} от {state.get('since', '?')}: "
+                f"над {SILENCE_ALERT_SECONDS // 60} мин. будно време без успешна "
+                "синхронизация. Причината е в bridge_sync.log."
+            )
+        return (
+            f"Мостът синхронизира отново на {host} от "
+            f"{state.get('recovered_at', '?')}. Без синхронизация от "
+            f"{state.get('since', '?')}."
+        )
     if event == "refused":
         return (
             f"Политиката на моста отказва синхронизация на {host} "
@@ -250,6 +271,62 @@ def _close_outage(state, tasks_count):
             pass  # a later sync repeats the hand-over; ClickUp skips a closed task
 
 
+def _watch_silence():
+    """Alert once no sync has succeeded for SILENCE_ALERT_SECONDS of awake time.
+
+    Runs at the end of every alert pass, under the claim. Any change of LAST_SYNC
+    counts as a sync, whichever worker wrote it. A pause longer than
+    SILENCE_GAP_SECONDS since the previous check means sleep or power off, so the
+    quiet time starts again. A confirmed policy outage keeps its own task. An open
+    silence outage stays until its confirmation is accepted, never before its alert.
+    """
+    now = time.mktime(time.strptime(_now(), TIME_FORMAT))
+    state = _read_state(SILENCE_STATE)
+    try:
+        with open(LAST_SYNC, encoding="utf-8") as f:
+            seen = f.read().strip()
+    except OSError:
+        seen = ""
+    synced = bool(seen) and seen != state.get("sync_seen")
+    checked, quiet_since = state.get("checked"), state.get("quiet_since")
+    awake = (
+        isinstance(checked, (int, float)) and 0 <= now - checked <= SILENCE_GAP_SECONDS
+    )
+    if synced or not awake or not isinstance(quiet_since, (int, float)):
+        quiet_since = now
+    outage = state.get("outage") if isinstance(state.get("outage"), dict) else None
+    policy = _read_state(POLICY_REFUSED_MARKER)
+    if (
+        outage is None
+        and now - quiet_since >= SILENCE_ALERT_SECONDS
+        and not (policy.get("since") and _outage_confirmed(policy))
+    ):
+        try:
+            last = time.localtime(float(seen))
+        except (ValueError, OverflowError, OSError):
+            last = time.localtime(quiet_since)
+        outage = {
+            "kind": "silence",
+            "since": time.strftime(TIME_FORMAT, last),
+            "delivered": False,
+        }
+    if outage:
+        if synced:
+            outage.setdefault("recovered_at", _now())
+        if not outage.get("delivered"):
+            outage["delivered"] = _deliver_alert("refused", outage)
+        if (
+            outage["delivered"]
+            and outage.get("recovered_at")
+            and _deliver_alert("recovered", outage)
+        ):
+            outage = None
+    new_state = {"checked": now, "quiet_since": quiet_since, "sync_seen": seen}
+    if outage:
+        new_state["outage"] = outage
+    _write_state(SILENCE_STATE, new_state)
+
+
 def _flush_alerts(refused_at=None, synced_tasks=None):
     """Advance the outage state under the claim, then deliver alerts oldest first.
 
@@ -260,6 +337,7 @@ def _flush_alerts(refused_at=None, synced_tasks=None):
     next cycle. Each event stays in its file until the channel accepts it.
     The refusal is alerted only once _outage_confirmed holds; an outage that
     synced again before that is closed with a log line.
+    Last, under the same claim, _watch_silence checks how long no sync succeeded.
     """
     if not _claim_alert_state():
         return
@@ -304,6 +382,10 @@ def _flush_alerts(refused_at=None, synced_tasks=None):
                     os.unlink(path)
                 except OSError:
                     pass
+        try:
+            _watch_silence()
+        except Exception:  # the watchdog must never stop the alerts or the worker
+            logging.exception("BRIDGE SILENCE check failed")
     finally:
         try:
             os.unlink(ALERT_CLAIM)
