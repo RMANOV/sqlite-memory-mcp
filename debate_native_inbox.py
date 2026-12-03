@@ -18,7 +18,8 @@ from uuid import UUID
 DECISIONS = ("act", "retain", "superseded")
 TABLE = "debate_native_inbox_receipts"
 CLOSEOUT_TABLE = "debate_native_inbox_closeouts"
-# sqlite_schema of queue_1.sqlite created by the native Codex 0.172.0 build.
+SUPPORTED_CODEX_VERSIONS = ("0.172.0", "0.173.0")
+# sqlite_schema of queue_1.sqlite created by both supported Windows builds.
 QUEUE_SCHEMA_SHA256 = "b021545b6b9efca95fd43843f25da83c0c97e5e2aafe08e7d23855154022ac92"
 CLOSEOUT_SCHEMA = f"""CREATE TABLE IF NOT EXISTS {CLOSEOUT_TABLE} (
     thread_id TEXT NOT NULL,
@@ -131,7 +132,7 @@ def require_active_codex(queue_path: Path, thread_id: str) -> None:
             or shell.name().lower() not in ("pwsh.exe", "powershell.exe")
             or codex.name().lower() != "codex.exe"
             or shell_env.get("CODEX_THREAD_ID") != thread_id
-            or shell_env.get("CODEX_VERSION") != "0.172.0"
+            or shell_env.get("CODEX_VERSION") not in SUPPORTED_CODEX_VERSIONS
             or not queue_path.samefile(codex_home / "queue_1.sqlite")
         ):
             raise ValueError("active_codex_runtime_unverified")
