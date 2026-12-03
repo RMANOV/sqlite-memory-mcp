@@ -99,7 +99,7 @@ If the native outcome is unconfirmed or the receipt write fails after queue
 acceptance, check the exact recipient and input in the native queue or
 transcript before considering another send.
 
-In the recipient's active Windows Codex 0.172.0 turn, run the following
+In the recipient's active Windows Codex 0.172.0 or 0.173.0 turn, run the following
 commands as foreground PowerShell tool calls. Use the first command before
 handling the exact pending receipt. Keep the content in the session. Use the
 second after verifying the durable result for that input and its file hash.
@@ -122,6 +122,12 @@ Keep an edited item on `native_item_changed`. On `no_longer_pending`, check
 the native turn or transcript against the saved client message ID. Preserve
 the durable result and skip repeating the work. See the backend and upgrade
 conditions in [Codex queue closeout](../design/CODEX_QUEUE_CLOSEOUT.md).
+
+If the runtime is unsupported, wait for the regular native turn before taking
+on pending work. If an earlier preview already led to completed work, match
+the delivered input to the saved receipt or input hash and verify the durable
+result. Skip repeating the work or sending another response. Urgent STOP
+instructions still apply immediately.
 
 ## Windows runtime (REV 2.2 zero-paste delivery)
 

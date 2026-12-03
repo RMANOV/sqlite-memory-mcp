@@ -2,6 +2,8 @@
 
 import json
 import sqlite3
+import sys
+from types import SimpleNamespace
 from uuid import UUID
 
 import pytest
@@ -15,6 +17,35 @@ OTHER = str(UUID(int=101))
 SERVICE = str(UUID(int=200))
 HUMAN = str(UUID(int=201))
 CLIENT = str(UUID(int=300))
+
+
+@pytest.mark.parametrize(
+    ("version", "supported"),
+    [("0.172.0", True), ("0.173.0", True), ("0.173.0-dev", False), ("0.174.0", False)],
+)
+def test_active_windows_runtime_version_is_explicit(
+    monkeypatch, tmp_path, version, supported
+):
+    queue = tmp_path / "queue_1.sqlite"
+    queue.touch()
+    shell = SimpleNamespace(
+        name=lambda: "pwsh.exe",
+        environ=lambda: {"CODEX_THREAD_ID": THREAD, "CODEX_VERSION": version},
+    )
+    codex = SimpleNamespace(
+        name=lambda: "codex.exe", environ=lambda: {"CODEX_HOME": str(tmp_path)}
+    )
+    process = SimpleNamespace(parents=lambda: [shell, codex])
+    monkeypatch.setitem(
+        sys.modules, "psutil", SimpleNamespace(Process=lambda: process, Error=OSError)
+    )
+    monkeypatch.setattr(inbox, "os", SimpleNamespace(name="nt"))
+
+    if supported:
+        inbox.require_active_codex(queue, THREAD)
+    else:
+        with pytest.raises(ValueError, match="active_codex_runtime_unverified"):
+            inbox.require_active_codex(queue, THREAD)
 
 
 @pytest.fixture

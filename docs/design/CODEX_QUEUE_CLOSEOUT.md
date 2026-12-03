@@ -31,7 +31,9 @@ The recipient verifies a durable result artifact for that input. Use
 obligation and its new owner recorded. Triage decisions such as `act`,
 `retain`, and `superseded` carry no completion evidence on their own.
 
-## Windows Codex 0.172.0 backend
+## Windows Codex backend
+
+Codex 0.172.0 and 0.173.0 use the same pinned SQLite queue schema.
 
 The public queue RPC permits editing input under the same queue and client
 IDs. Its delete operation accepts only a thread ID and queued submission ID.
