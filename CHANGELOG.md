@@ -6,6 +6,10 @@ project uses semantic-ish versioning on the `3.x` line.
 
 ## Unreleased
 
+- Add `explain_approval_impact` to the intel and unified MCP surfaces. Compare
+  exact source revisions against separately managed approval snapshots,
+  reporting changed and unresolved actions without executing or authorizing them.
+
 ### Added
 
 - **Bridge policy outage alert.** The hook worker sends one alert once two

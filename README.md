@@ -46,7 +46,7 @@ SQLite hits the sweet spot:
 - **Cross-machine sync** -- A destination-bound trust policy authorizes selected graph entities plus the full task, attachment and extended-memory transport through a verified private GitHub repository
 - **Provenance + approval-aware promotion** -- Mutations carry provenance; an operator CLI reviews ordinary or lazy candidates and issues a one-use approval for canonical promotion. See [Memory governance](docs/ops/MEMORY_GOVERNANCE.md)
 - **Drop-in compatible core** -- All 9 tools from `@modelcontextprotocol/server-memory` work identically in `sqlite_memory`, with many more tools available from companion servers (see [Tool Reference](#tool-reference) for exact per-server counts)
-- **Zero required dependencies beyond stdlib** -- Only `fastmcp` is required for MCP protocol; `sqlite3` is Python stdlib. Optional `orjson`, `sqlite-vec`, and `sentence-transformers` add speed and semantic search
+- **Small runtime dependencies** -- `fastmcp` provides the MCP protocol, `pydantic` validates typed inputs, and `sqlite3` is Python stdlib. Optional `orjson`, `sqlite-vec`, and `sentence-transformers` add speed and semantic search
 - **Automatic FTS sync** -- Full-text index stays in sync with every write operation
 - **JSONL migration** -- Optionally import existing `memory.json` knowledge graphs on first run
 
@@ -77,6 +77,15 @@ become a candidate backend. The harder problem this project targets is memory
 governance: how agents remember, revise, sync, debate, and promote durable
 context without turning the memory store into an unreviewable pile of
 contradictions.
+
+## Review impacts on recorded approvals
+
+`explain_approval_impact` is a read-only MCP tool on the intel and unified surfaces.
+Give it the current approval snapshots from your own review queue and the latest
+authoritative observations about the exact bound source revisions. It returns
+only references and reasons, not source content. See the [approval impact
+contract](docs/approval-impact.md) for a synthetic example and integration
+limits. It never grants or carries forward permission to send or execute.
 
 ## Advanced & operator topics
 
@@ -419,9 +428,9 @@ Tools are exposed as `@mcp.tool()` endpoints grouped by MCP server. The counts b
 | `sqlite_bridge` | 7 | `bridge_push`, `bridge_pull`, `bridge_status`, `bridge_doctor`, `assign_task`, `review_shared_tasks`, `process_recurring_tasks` |
 | `sqlite_collab` | 9 | `manage_collaborators`, `share_knowledge`, `review_shared_knowledge`, `request_publish`, `cancel_publish`, `search_public_knowledge`, `rate_public_knowledge`, `get_knowledge_ratings`, `update_verification` |
 | `sqlite_entity` | 7 | `link_task_entity`, `unlink_task_entity`, `get_task_links`, `get_entity_tasks`, `suggest_task_links`, `find_entity_overlaps`, `merge_entities` |
-| `sqlite_intel` | 46 | **14 intelligence / governance:** `assess_context`, `queue_clarification`, `record_human_answer`, `extract_candidate_claims`, `promote_candidate`, `build_context_pack`, `explain_impact`, `audit_memory`, `replay_memory`, `govern_fact`, `list_memory_issues`, `enrich_context`, `export_to_gbrain`, `import_from_gbrain`. **+ 32 reflect / debate** multi-agent coordination tools (`reflect_*`, `debate_*`) — see [Advanced & operator topics](#advanced--operator-topics) |
+| `sqlite_intel` | 47 | **15 intelligence / governance:** `assess_context`, `queue_clarification`, `record_human_answer`, `extract_candidate_claims`, `promote_candidate`, `build_context_pack`, `explain_impact`, `explain_approval_impact`, `audit_memory`, `replay_memory`, `govern_fact`, `list_memory_issues`, `enrich_context`, `export_to_gbrain`, `import_from_gbrain`. **+ 32 reflect / debate** multi-agent coordination tools (`reflect_*`, `debate_*`) — see [Advanced & operator topics](#advanced--operator-topics) |
 
-**Total: 92 tools** across the seven micro-servers (9 + 5 + 9 + 7 + 9 + 7 + 46). The optional `sqlite_unified` all-in-one server mounts the same set rather than adding new tools.
+**Total: 93 tools** across the seven micro-servers (9 + 5 + 9 + 7 + 9 + 7 + 47). The optional `sqlite_unified` all-in-one server mounts the same set rather than adding new tools.
 
 ## Bridge Sync (Cross-Machine)
 

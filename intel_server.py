@@ -10,7 +10,9 @@ from __future__ import annotations
 import inspect
 import json
 from functools import wraps
-from typing import Any, Callable
+from typing import Annotated, Any, Callable
+
+from pydantic import Field
 
 from fastmcp_compat import FastMCP
 
@@ -35,6 +37,10 @@ from context_packer import (
     warm_recent_task_packs as _warm_task_packs,
 )
 from impact_graph import explain_impact as _explain_impact
+from approval_impact import (
+    ActionApproval, Identifier, SourceRevision, MAX_APPROVALS, MAX_OBSERVATIONS,
+    assess_approval_impact as _assess_approval_impact,
+)
 from memory_audit import (
     govern_fact as _govern_fact,
     list_memory_audit_issues as _list_memory_audit_issues,
@@ -405,6 +411,24 @@ def explain_impact(
         result.get("total_impacts", 0),
     )
     return result
+
+
+@mcp.tool()
+def explain_approval_impact(
+    scope: Identifier,
+    approvals: Annotated[list[ActionApproval], Field(max_length=MAX_APPROVALS)],
+    observations: Annotated[list[SourceRevision], Field(max_length=MAX_OBSERVATIONS)],
+) -> dict:
+    """Show which previously approved action revisions need review.
+
+    Supply a trusted queue's current approval snapshots and authoritative
+    source-version observations from one exact scope. Use opaque IDs and
+    revisions of the fields bound to approval, not invoice text or recipients.
+    Missing, unverified and conflicting observations are reported separately
+    from changes. No result validates approval, permits execution, changes
+    state or proves there was no intervening update. No database or network I/O.
+    """
+    return _assess_approval_impact(scope, approvals, observations)
 
 
 # ═══════════════════════════════════════════════════════════════════════════
