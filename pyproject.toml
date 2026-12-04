@@ -3,7 +3,7 @@ name = "sqlite-memory-mcp"
 version = "3.13.5"
 description = "SQLite-backed MCP Memory Server with hybrid search, Intelligence v2, causal event ledger, premium runtime boundary, WAL concurrency, cross-machine bridge sync, and a deterministic zero-paste debate/v1 protocol with typed server invariants"
 requires-python = ">=3.11"
-dependencies = ["fastmcp>=2.0.0"]
+dependencies = ["fastmcp>=2.0.0", "pydantic>=2.0"]
 license = "MIT"
 authors = [{name = "rmanov"}]
 readme = "README.md"
@@ -42,6 +42,7 @@ select = ["E4", "E7", "E9", "F"]
 [tool.setuptools]
 py-modules = [
     "advanced_context",
+    "approval_impact",
     "auto_archive",
     "bridge_merge_driver",
     "bridge_peer_sync",
