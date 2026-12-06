@@ -1,13 +1,39 @@
 # Release Confidence
 
+## December 2026 headless pilot
+
+The [pinned pilot](PINNED_INSTALL.md) targets
+[`f07ce42186af239741b5aeae2668fb85813479ce`](https://github.com/RMANOV/sqlite-memory-mcp/commit/f07ce42186af239741b5aeae2668fb85813479ce).
+[CI run 47534031031](https://github.com/RMANOV/sqlite-memory-mcp/actions/runs/47534031031)
+passed the lint-and-test and registry-smoke jobs. CI used Python 3.11.
+The separate Linux x86-64 pilot used CPython 3.12.16 and the
+[locked wheels](pins/). Two fresh builds on one host produced application
+wheel SHA-256 `dbc1185b8ea5b2103c474454b6ab0d6bd0c4f6813bda84dd996a71cd74bf4878`.
+Both runs passed 46 focused tests. The second run blocked creation of IPv4
+and IPv6 sockets after staging.
+
+The installed console scripts reported 9 Core, 64 Intel and 110 Unified tools
+over stdio. Both approval-impact calls classified changed, unchanged and
+missing evidence separately, with `authorizes_action` set to `false`.
+Doctor, demo, SQLite integrity checks and tool calls used only synthetic data.
+The [signed kit](../../releases/rationyx-mcp-v1.0.0/) also exercises a
+SQLite backup with a committed WAL write. A second write after the backup
+must be absent on restore. The restored database must pass the doctor,
+integrity and foreign key checks and preserve all sampled rows.
+This evidence covers one headless profile. GUI, bridge, external client
+registration, multi-host reproducibility and production readiness remain
+outside its scope.
+
+## Historical release record for v3.7.2
+
 Date: 2026-04-25
 Release anchor: `v3.7.2` / `1efb17f`
 
-This page documents the checks used to build confidence in the current release.
+This page documents the checks used to build confidence in the April release.
 It is intentionally practical: every release-quality claim below should be
 backed by a command, a test, or an explicitly named manual check.
 
-## What Was Verified
+### What Was Verified in April
 
 The release was checked locally with:
 
@@ -21,13 +47,15 @@ The release was checked locally with:
 The final local status was clean against `origin/main` after the documentation
 update.
 
-## Reproducible Checks
+### Historical checks for v3.7.2
 
-Use these commands when validating the release on another machine:
+For a separate v3.7.2 checkout with the required extras, use an isolated test account. Bridge checks can inspect local configuration. These historical commands do not test the December tool.
 
 ```bash
-sqlite-memory-doctor --db /tmp/sqlite-memory-mcp-v372-confidence.db --check-gui --check-bridge --json
-sqlite-memory-demo --db /tmp/sqlite-memory-mcp-v372-confidence.db --reset --json
+demo_dir=$(mktemp -d) || exit 1
+export SQLITE_MEMORY_DB="$demo_dir/synthetic.db"
+sqlite-memory-doctor --db "$SQLITE_MEMORY_DB" --check-gui --check-bridge --json
+sqlite-memory-demo --db "$SQLITE_MEMORY_DB" --json
 pytest -q tests/test_install_demo_flow.py tests/test_tray_dialogs.py tests/test_bridge_ops.py tests/test_runtime_parity.py
 python bin/bridge_ops.py refresh-hooks --dry-run
 python bin/bridge_ops.py smoke
@@ -41,14 +69,14 @@ Expected high-level result:
 - hook refresh dry-run reports no drift
 - bridge smoke passes
 
-## Release-Quality Signals
+## Release-Quality Signals for v3.7.2
 
 ### Install And Demo Path
 
 `sqlite-memory-doctor` and `sqlite-memory-demo` are the first confidence gates.
-They prove the package can initialize a real database, import required runtime
-dependencies, check GUI availability when requested, and create demo data
-without relying on an existing user database.
+They check database initialization, dependency discovery, optional GUI
+availability when requested, and sample data creation. A protocol probe
+provides additional evidence that the installed server can start.
 
 ### Tray And Reminder Path
 
