@@ -1,0 +1,60 @@
+{
+  "product": "Rationyx MCP Kit",
+  "kit_version": "1.0.0",
+  "tag": "rationyx-mcp-v1.0.0",
+  "date": "2026-12-06",
+  "repository": "https://github.com/RMANOV/sqlite-memory-mcp",
+  "signing": {
+    "algorithm": "Ed25519",
+    "scope": "single-release key for this kit only",
+    "public_key": "rationyx-ed25519.pem",
+    "spki_der_sha256": "c1f9620a91c4a714c3d6ab127da04496a80a1f4a35b6c4530290d316ccb3be15"
+  },
+  "artifact": {
+    "filename": "Rationyx-MCP-Kit-1.0.0.zip",
+    "bytes": 53459,
+    "sha256": "bba7d6107732694b868fdb63b7bb15ac77d618dabad353c5a843b3ad73cbb793",
+    "inner_manifest_sha256": "d2fb65bb3d9e5f5249667476c7416904dfe6525d95247d3ffaf0d9bfe2331f48"
+  },
+  "application": {
+    "commit": "f07ce42186af239741b5aeae2668fb85813479ce",
+    "tree": "43f7d59fda6058b17f59ff344e8b3dd3e79ca7c2",
+    "parent": "4c818b82e854e755f9fb7233587c94be8d5a2591",
+    "wheel": "sqlite_memory_mcp-3.13.5-py3-none-any.whl",
+    "wheel_sha256": "dbc1185b8ea5b2103c474454b6ab0d6bd0c4f6813bda84dd996a71cd74bf4878",
+    "github_web_flow_fingerprint": "968479A1AFF927E37D1A566BB5690EEEBB952194"
+  },
+  "dependencies": {
+    "third_party_wheels": 69,
+    "lock_sha256": "b085caed622743e90eff238bfc7fad7b80f82d22325cd844c3f96b4f98a4f03c",
+    "wheel_manifest_sha256": "d95f7ea4fa40bb4ff15b6db0362f88b6bf245cab1a63e616d43aeedc5cdc55c4"
+  },
+  "verification": {
+    "profile": "headless Linux x86-64, glibc >= 2.34, CPython 3.12, SQLite FTS5",
+    "reference_python": "3.12.16",
+    "reference_sqlite": "3.53.1",
+    "hosts": 1,
+    "clean_offline_builds": 2,
+    "focused_tests_per_build": 46,
+    "tools": {
+      "intel": 64,
+      "mcp": 9,
+      "unified": 110
+    },
+    "restore": {
+      "doctor": "PASS",
+      "foreign_key_violations": 0,
+      "integrity": "ok",
+      "matched_tables": [
+        "tasks",
+        "entities",
+        "observations"
+      ],
+      "method": "sqlite3.Connection.backup",
+      "post_backup_write_excluded": true,
+      "source": "synthetic",
+      "status": "PASS",
+      "wal_write_recovered": true
+    }
+  }
+}

@@ -11,38 +11,29 @@ to sign up for.
 
 ---
 
-## 1. Install
+## 1. Install and verify
+
+[Follow the pinned installation guide](ops/PINNED_INSTALL.md) with its
+[reviewed lock files](ops/pins/). The application comes only from
+[the official GitHub source](https://github.com/RMANOV/sqlite-memory-mcp/commit/f07ce42186af239741b5aeae2668fb85813479ce).
+Never obtain it by name from public PyPI. The `3.13.5` version label alone
+does not identify a build with `explain_approval_impact`.
+
+Use the guide's new, private SQLite database. The demo writes sample data.
+The `--reset` option deletes the selected database and its sidecar files.
+Keep it away from existing databases. Require a successful doctor before and
+after the demo, valid sample rows and a real call on both Intel and Unified.
+For the headless profile, omit GUI and client-registration checks.
+
+Close the verification shell before changing client configuration. In a new
+shell set `PILOT` to the printed absolute path, confirm the executable and
+configure a deliberately chosen database path in your client. Register only
+the servers you need. Skip this section for a synthetic evaluation.
 
 ```bash
-git clone https://github.com/RMANOV/sqlite-memory-mcp.git
-cd sqlite-memory-mcp
-python -m venv .venv
-source .venv/bin/activate
-
-# Core install (MCP servers + CLI)
-pip install -e .
-
-# Optional extras:
-#   gui     -> PyQt6 Task Tray desktop app
-#   vector  -> sqlite-vec + sentence-transformers (hybrid semantic search)
-#   speed   -> optional performance dependencies
-#   dev     -> test/lint tooling
-# pip install -e ".[gui,vector,speed,dev]"
+: "${PILOT:?Set the verified pilot directory first}"
+test -x "$PILOT/venv/bin/sqlite-memory-core"
 ```
-
-### Verify the install
-
-```bash
-# Checks Python, FastMCP, SQLite schema, DB write access, and (optionally)
-# whether Claude Code / Codex can list the local MCP servers.
-sqlite-memory-doctor --db /tmp/sqlite-memory-mcp-demo.db \
-  --check-gui --check-claude-mcp --check-codex-mcp
-
-# Seed a throwaway demo DB (does NOT touch your real memory.db):
-sqlite-memory-demo --db /tmp/sqlite-memory-mcp-demo.db --reset
-```
-
-If the doctor is clean, the install is healthy enough to connect to an agent.
 
 ---
 
@@ -58,36 +49,35 @@ enable independently.
 Add the core server (drop-in compatible with `@modelcontextprotocol/server-memory`):
 
 ```bash
-claude mcp add --scope user sqlite_memory -- sqlite-memory-core
+claude mcp add --scope user sqlite_memory -- "$PILOT/venv/bin/sqlite-memory-core"
 ```
 
 Add the companion servers you want:
 
 ```bash
-claude mcp add --scope user sqlite_tasks   -- sqlite-memory-tasks
-claude mcp add --scope user sqlite_session -- sqlite-memory-session
-claude mcp add --scope user sqlite_bridge  -- sqlite-memory-bridge
-claude mcp add --scope user sqlite_collab  -- sqlite-memory-collab
-claude mcp add --scope user sqlite_entity  -- sqlite-memory-entity
-claude mcp add --scope user sqlite_intel   -- sqlite-memory-intel
+claude mcp add --scope user sqlite_tasks   -- "$PILOT/venv/bin/sqlite-memory-tasks"
+claude mcp add --scope user sqlite_session -- "$PILOT/venv/bin/sqlite-memory-session"
+claude mcp add --scope user sqlite_bridge  -- "$PILOT/venv/bin/sqlite-memory-bridge"
+claude mcp add --scope user sqlite_collab  -- "$PILOT/venv/bin/sqlite-memory-collab"
+claude mcp add --scope user sqlite_entity  -- "$PILOT/venv/bin/sqlite-memory-entity"
+claude mcp add --scope user sqlite_intel   -- "$PILOT/venv/bin/sqlite-memory-intel"
 ```
 
 Verify with `claude mcp list`.
 
-If you are running from a source checkout rather than an installed package,
-replace the console script with `python /path/to/<server>.py` (for example
-`-- python /path/to/server.py`).
+Check that the client resolves the executable inside the approved environment.
+A global script with the same name may point at a different build.
 
 ### Codex
 
 ```bash
-codex mcp add sqlite_memory  -- sqlite-memory-core
-codex mcp add sqlite_tasks   -- sqlite-memory-tasks
-codex mcp add sqlite_session -- sqlite-memory-session
-codex mcp add sqlite_bridge  -- sqlite-memory-bridge
-codex mcp add sqlite_collab  -- sqlite-memory-collab
-codex mcp add sqlite_entity  -- sqlite-memory-entity
-codex mcp add sqlite_intel   -- sqlite-memory-intel
+codex mcp add sqlite_memory  -- "$PILOT/venv/bin/sqlite-memory-core"
+codex mcp add sqlite_tasks   -- "$PILOT/venv/bin/sqlite-memory-tasks"
+codex mcp add sqlite_session -- "$PILOT/venv/bin/sqlite-memory-session"
+codex mcp add sqlite_bridge  -- "$PILOT/venv/bin/sqlite-memory-bridge"
+codex mcp add sqlite_collab  -- "$PILOT/venv/bin/sqlite-memory-collab"
+codex mcp add sqlite_entity  -- "$PILOT/venv/bin/sqlite-memory-entity"
+codex mcp add sqlite_intel   -- "$PILOT/venv/bin/sqlite-memory-intel"
 ```
 
 Verify with `codex mcp list`. Codex stores its config in
@@ -96,12 +86,16 @@ client does not configure the other.
 
 ### Shared environment
 
-Every server should see the same database path:
+Set the approved database path for each server. For the pinned profile, also carry over the FastMCP settings from the pilot.
 
 ```json
-"env": {
-  "SQLITE_MEMORY_DB": "/home/user/.claude/memory/memory.db",
-  "BRIDGE_REPO": "/home/user/.claude/memory/bridge"
+{
+  "env": {
+    "SQLITE_MEMORY_DB": "/home/user/.claude/memory/memory.db",
+    "FASTMCP_CHECK_FOR_UPDATES": "off",
+    "FASTMCP_SHOW_SERVER_BANNER": "false",
+    "FASTMCP_TELEMETRY_MODE": "off"
+  }
 }
 ```
 
@@ -115,9 +109,9 @@ If your client tolerates a larger tool surface, you can run everything as a
 single all-in-one server instead of the split above:
 
 ```bash
-claude mcp add --scope user sqlite_unified -- sqlite-memory-unified
+claude mcp add --scope user sqlite_unified -- "$PILOT/venv/bin/sqlite-memory-unified"
 # or
-codex mcp add sqlite_unified -- sqlite-memory-unified
+codex mcp add sqlite_unified -- "$PILOT/venv/bin/sqlite-memory-unified"
 ```
 
 ---

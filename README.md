@@ -110,7 +110,7 @@ These labels describe posture and emphasis. Nothing here is removed, deprecated,
 disabled, or scheduled for removal; every server and tool below stays present
 and supported. The **7-microserver split is current MCP-visibility / ergonomics
 design, not a consolidation target** — the [Tool Reference](#tool-reference) and
-its server / tool counts are unchanged.
+its counts follow the registered public tools.
 
 ### Intelligence v2 — claims, governance, and provenance
 
@@ -127,7 +127,7 @@ This OSS repo includes a public contract for separately configured private exten
 Operator wiring and the public contract are documented in:
 
 - [`docs/ops/PREMIUM_BOUNDARY.md`](docs/ops/PREMIUM_BOUNDARY.md) — operator wiring and verification
-- [`docs/ops/RELEASE_CONFIDENCE.md`](docs/ops/RELEASE_CONFIDENCE.md) — `v3.7.2` release-quality checklist
+- [`docs/ops/RELEASE_CONFIDENCE.md`](docs/ops/RELEASE_CONFIDENCE.md) — historical `v3.7.2` checks and the December pilot scope
 - [`premium_contract.py`](premium_contract.py) — public contract for the private repo
 - [`docs/premium/entitlement.schema.json`](docs/premium/entitlement.schema.json) — entitlement schema
 - [`docs/premium/private_extension_contract.md`](docs/premium/private_extension_contract.md) — private extension contract
@@ -209,88 +209,82 @@ This is convergent validation, not derivative work. The architecture is decided;
 > **Official installation source:** This GitHub repository is the canonical source. The project is not distributed through public PyPI; do not install it using a package-name command from a third-party directory.
 > For a reproducible installation, check out a reviewed release tag or exact commit before following the source-install steps below.
 
-### Two-minute install + demo
+### Pinned install and synthetic demo
 
-Use this path when you want to verify the install before wiring Claude Code:
+For an automated install, start with the [signed Rationyx MCP Kit 1.0.0](releases/rationyx-mcp-v1.0.0/).
+It checks the application wheel, exercises the installed MCP servers and
+restores a disposable SQLite backup. The kit has its own version number.
+
+Use [the headless installation procedure](docs/ops/PINNED_INSTALL.md) for
+Linux x86-64 and CPython 3.12. It fetches the application at the full commit
+`f07ce42186af239741b5aeae2668fb85813479ce`, verifies GitHub's signatures,
+installs hash-locked third-party wheels and checks a locally built application
+wheel. Keep the [reviewed locks](docs/ops/pins/) separate from the pinned
+source tree. The project requires Python 3.11 or newer.
+
+The installed metadata reads `3.13.5`. The older tag `v3.13.5` lacks
+`explain_approval_impact`. For this capability, require a real tool call on
+Intel or Unified. Core provides nine knowledge-graph tools. A passing doctor
+alone cannot establish feature availability.
+
+The procedure runs `sqlite-memory-doctor` before and after `sqlite-memory-demo`
+on a new synthetic database, then checks the rows and both MCP responses.
+The desktop, bridge, vector, speed and community extras are outside this profile.
+Use a separately reviewed environment for optional features.
+
+### Development install
+
+For a working checkout on a supported platform, use a separate virtual
+environment. This path resolves dependencies at install time and can be
+used for development or for optional features outside the locked profile.
 
 ```bash
 git clone https://github.com/RMANOV/sqlite-memory-mcp.git
 cd sqlite-memory-mcp
 python -m venv .venv
-source .venv/bin/activate
-pip install -e ".[gui,dev]"
-
-# Verify Python, FastMCP, SQLite schema, DB write access, and optionally
-# whether Claude Code and Codex list the local sqlite MCP servers.
-sqlite-memory-doctor --db /tmp/sqlite-memory-mcp-demo.db --check-gui --check-claude-mcp --check-codex-mcp
-
-# Seed a safe demo DB with one entity, one task, one note, a reminder,
-# and a recurring schedule. This does not touch your real memory.db.
-sqlite-memory-demo --db /tmp/sqlite-memory-mcp-demo.db --reset
-
-# Optional desktop demo against the demo DB.
-SQLITE_MEMORY_DB=/tmp/sqlite-memory-mcp-demo.db task-tray
+. .venv/bin/activate
+python -m pip install -e ".[gui,dev]"
 ```
-
-If `sqlite-memory-doctor` is clean and the tray opens the demo DB, the local
-install is healthy enough to connect to Claude Code.
 
 ### Claude Code quick start
 
+Complete the [pinned install](docs/ops/PINNED_INSTALL.md) first. Open a fresh
+shell, set `PILOT` to the absolute pilot directory printed at the end of the
+procedure and select an approved database path. Client registration changes
+local configuration and is optional. Keep the synthetic check separate.
+Only register servers needed by the client. Use the absolute paths below.
+
 ```bash
-# Clone
-git clone https://github.com/rmanov/sqlite-memory-mcp.git
-cd sqlite-memory-mcp
-
-# Install from source
-pip install -e .
-
-# Optional extras
-# pip install -e ".[gui,vector,speed]"
-
-# Add the core drop-in server
-claude mcp add --scope user sqlite_memory -- python /path/to/server.py
-
-# Add companion servers for the full OSS tool stack
-claude mcp add --scope user sqlite_tasks -- python /path/to/task_server.py
-claude mcp add --scope user sqlite_session -- python /path/to/session_server.py
-claude mcp add --scope user sqlite_bridge -- python /path/to/bridge_server.py
-claude mcp add --scope user sqlite_collab -- python /path/to/collab_server.py
-claude mcp add --scope user sqlite_entity -- python /path/to/entity_server.py
-claude mcp add --scope user sqlite_intel -- python /path/to/intel_server.py
-
-# Optional: run the full stack as one all-in-one server instead
-claude mcp add --scope user sqlite_unified -- python /path/to/unified_server.py
+: "${PILOT:?Set the verified pilot directory first}"
+test -x "$PILOT/venv/bin/sqlite-memory-core"
 ```
 
-If you install the package instead of running from a checkout, the same servers are available as console scripts:
-
 ```bash
-claude mcp add --scope user sqlite_memory -- sqlite-memory-core
-claude mcp add --scope user sqlite_tasks -- sqlite-memory-tasks
-claude mcp add --scope user sqlite_session -- sqlite-memory-session
-claude mcp add --scope user sqlite_bridge -- sqlite-memory-bridge
-claude mcp add --scope user sqlite_collab -- sqlite-memory-collab
-claude mcp add --scope user sqlite_entity -- sqlite-memory-entity
-claude mcp add --scope user sqlite_intel -- sqlite-memory-intel
+claude mcp add --scope user sqlite_memory -- "$PILOT/venv/bin/sqlite-memory-core"
+claude mcp add --scope user sqlite_tasks -- "$PILOT/venv/bin/sqlite-memory-tasks"
+claude mcp add --scope user sqlite_session -- "$PILOT/venv/bin/sqlite-memory-session"
+claude mcp add --scope user sqlite_bridge -- "$PILOT/venv/bin/sqlite-memory-bridge"
+claude mcp add --scope user sqlite_collab -- "$PILOT/venv/bin/sqlite-memory-collab"
+claude mcp add --scope user sqlite_entity -- "$PILOT/venv/bin/sqlite-memory-entity"
+claude mcp add --scope user sqlite_intel -- "$PILOT/venv/bin/sqlite-memory-intel"
 
 # Optional all-in-one server
-claude mcp add --scope user sqlite_unified -- sqlite-memory-unified
+claude mcp add --scope user sqlite_unified -- "$PILOT/venv/bin/sqlite-memory-unified"
 ```
 
 Codex can use the same console-script servers:
 
 ```bash
-codex mcp add sqlite_memory -- sqlite-memory-core
-codex mcp add sqlite_tasks -- sqlite-memory-tasks
-codex mcp add sqlite_session -- sqlite-memory-session
-codex mcp add sqlite_bridge -- sqlite-memory-bridge
-codex mcp add sqlite_collab -- sqlite-memory-collab
-codex mcp add sqlite_entity -- sqlite-memory-entity
-codex mcp add sqlite_intel -- sqlite-memory-intel
+codex mcp add sqlite_memory -- "$PILOT/venv/bin/sqlite-memory-core"
+codex mcp add sqlite_tasks -- "$PILOT/venv/bin/sqlite-memory-tasks"
+codex mcp add sqlite_session -- "$PILOT/venv/bin/sqlite-memory-session"
+codex mcp add sqlite_bridge -- "$PILOT/venv/bin/sqlite-memory-bridge"
+codex mcp add sqlite_collab -- "$PILOT/venv/bin/sqlite-memory-collab"
+codex mcp add sqlite_entity -- "$PILOT/venv/bin/sqlite-memory-entity"
+codex mcp add sqlite_intel -- "$PILOT/venv/bin/sqlite-memory-intel"
 
 # Optional all-in-one server
-codex mcp add sqlite_unified -- sqlite-memory-unified
+codex mcp add sqlite_unified -- "$PILOT/venv/bin/sqlite-memory-unified"
 ```
 
 ### Manual Configuration
@@ -421,7 +415,7 @@ CREATE VIRTUAL TABLE IF NOT EXISTS memory_fts USING fts5(
 
 ## Tool Reference
 
-Tools are exposed as `@mcp.tool()` endpoints grouped by MCP server. The counts below are the exact number of tools registered in each server file (reproduce with `grep -c '@mcp.tool(' <server>.py`):
+The following counts cover the pinned public profile. Check the [registered tool names](tests/fixtures/surface_contract_snapshot.json) with `tests/test_surface_contract_guard.py` and verify the installed servers with MCP `tools/list`. Mounted tools can be registered outside the server file.
 
 | MCP server | Tool count | Tools |
 |---|---:|---|
@@ -431,9 +425,9 @@ Tools are exposed as `@mcp.tool()` endpoints grouped by MCP server. The counts b
 | `sqlite_bridge` | 7 | `bridge_push`, `bridge_pull`, `bridge_status`, `bridge_doctor`, `assign_task`, `review_shared_tasks`, `process_recurring_tasks` |
 | `sqlite_collab` | 9 | `manage_collaborators`, `share_knowledge`, `review_shared_knowledge`, `request_publish`, `cancel_publish`, `search_public_knowledge`, `rate_public_knowledge`, `get_knowledge_ratings`, `update_verification` |
 | `sqlite_entity` | 7 | `link_task_entity`, `unlink_task_entity`, `get_task_links`, `get_entity_tasks`, `suggest_task_links`, `find_entity_overlaps`, `merge_entities` |
-| `sqlite_intel` | 47 | **15 intelligence / governance:** `assess_context`, `queue_clarification`, `record_human_answer`, `extract_candidate_claims`, `promote_candidate`, `build_context_pack`, `explain_impact`, `explain_approval_impact`, `audit_memory`, `replay_memory`, `govern_fact`, `list_memory_issues`, `enrich_context`, `export_to_gbrain`, `import_from_gbrain`. **+ 32 reflect / debate** multi-agent coordination tools (`reflect_*`, `debate_*`) — see [Advanced & operator topics](#advanced--operator-topics) |
+| `sqlite_intel` | 64 | **15 intelligence / governance:** `assess_context`, `queue_clarification`, `record_human_answer`, `extract_candidate_claims`, `promote_candidate`, `build_context_pack`, `explain_impact`, `explain_approval_impact`, `audit_memory`, `replay_memory`, `govern_fact`, `list_memory_issues`, `enrich_context`, `export_to_gbrain`, `import_from_gbrain`. **+ 49 reflect / debate** multi-agent coordination tools (`reflect_*`, `debate_*`) — see [Advanced & operator topics](#advanced--operator-topics) |
 
-**Total: 93 tools** across the seven micro-servers (9 + 5 + 9 + 7 + 9 + 7 + 47). The optional `sqlite_unified` all-in-one server mounts the same set rather than adding new tools.
+**110 tools** across the seven public servers (9 + 5 + 9 + 7 + 9 + 7 + 64). The optional `sqlite_unified` server mounts the same set.
 
 ## Bridge Sync (Cross-Machine)
 
@@ -733,8 +727,8 @@ Enable GitHub Pages on the bridge repo (Settings > Pages > Branch: main) to get 
 - **Window geometry** persisted via QSettings
 
 ```bash
-# Install PyQt6 (one-time)
-pip install PyQt6
+# Use a separate GUI environment with reviewed PyQt6 dependencies.
+# Keep the pinned headless environment unchanged.
 
 # Run
 task-tray
