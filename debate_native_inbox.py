@@ -18,8 +18,8 @@ from uuid import UUID
 DECISIONS = ("act", "retain", "superseded")
 TABLE = "debate_native_inbox_receipts"
 CLOSEOUT_TABLE = "debate_native_inbox_closeouts"
-SUPPORTED_CODEX_VERSIONS = ("0.172.0", "0.173.0")
-# sqlite_schema of queue_1.sqlite created by both supported Windows builds.
+SUPPORTED_CODEX_VERSIONS = ("0.172.0", "0.173.0", "0.175.0")
+# sqlite_schema of queue_1.sqlite created by the verified Windows builds.
 QUEUE_SCHEMA_SHA256 = "b021545b6b9efca95fd43843f25da83c0c97e5e2aafe08e7d23855154022ac92"
 CLOSEOUT_SCHEMA = f"""CREATE TABLE IF NOT EXISTS {CLOSEOUT_TABLE} (
     thread_id TEXT NOT NULL,

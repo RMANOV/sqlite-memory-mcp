@@ -33,7 +33,8 @@ obligation and its new owner recorded. Triage decisions such as `act`,
 
 ## Windows Codex backend
 
-Codex 0.172.0 and 0.173.0 use the same pinned SQLite queue schema.
+Windows Codex 0.172.0, 0.173.0, and 0.175.0 use the same pinned SQLite queue
+schema.
 
 The public queue RPC permits editing input under the same queue and client
 IDs. Its delete operation accepts only a thread ID and queued submission ID.
@@ -60,6 +61,10 @@ only while the owning turn is active and waiting for the tool.
 the native turn or transcript and saved client ID to reconcile the outcome.
 After a committed result, retry the same receipt and skip repeating the work.
 A retry can return `already_deleted` when the deletion confirmation exists.
+If the regular native turn later displays an already handled service input,
+reconcile it with the saved receipt or client ID and durable result. Close out
+the handled input quietly, without a separate acknowledgment or status reply
+for its reappearance.
 
 An unrecognized runtime or schema blocks closeout. After a Codex upgrade,
 check the new runtime and schema, then verify exact-row removal, revision
