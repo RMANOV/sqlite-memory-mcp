@@ -21,7 +21,15 @@ CLIENT = str(UUID(int=300))
 
 @pytest.mark.parametrize(
     ("version", "supported"),
-    [("0.172.0", True), ("0.173.0", True), ("0.173.0-dev", False), ("0.174.0", False)],
+    [
+        ("0.172.0", True),
+        ("0.173.0", True),
+        ("0.173.0-dev", False),
+        ("0.174.0", False),
+        ("0.175.0", True),
+        ("0.175.0-dev", False),
+        ("0.176.0", False),
+    ],
 )
 def test_active_windows_runtime_version_is_explicit(
     monkeypatch, tmp_path, version, supported
