@@ -1723,7 +1723,11 @@ def _inspect_snapshot(
 def _stage_snapshot(
     payload: Path, manifest: dict[str, Any], directory: Path
 ) -> tuple[Path, str]:
-    """Materialize and check the stored bytes in a private, same-filesystem directory."""
+    """Materialize and check the stored bytes in a private directory.
+
+    Verification may use the system temporary directory. Restore stages on
+    the destination filesystem so it can publish the file with a hard link.
+    """
     if payload.stat().st_size != manifest["backup_bytes"]:
         raise BackupError("Stored backup size mismatch")
     compressed = manifest["manifest_version"] == _BACKUP_GZIP_VERSION
