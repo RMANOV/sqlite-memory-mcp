@@ -246,6 +246,14 @@ python -m venv .venv
 python -m pip install -e ".[gui,dev]"
 ```
 
+### Local backups
+
+In this checkout, `python -m tools.memory_backup create DATABASE DIRECTORY`
+and `db_utils.create_backup()` default to gzip. Scripts that open `memory.db`
+directly should pass `--no-gzip` or `compress=False`. The [backup and recovery
+guide](docs/ops/LOCAL_BACKUP.md) covers both formats and the retention defaults.
+The signed 1.0.0 kit uses an earlier commit and does not include this command.
+
 ### Claude Code quick start
 
 Complete the [pinned install](docs/ops/PINNED_INSTALL.md) first. Open a fresh
