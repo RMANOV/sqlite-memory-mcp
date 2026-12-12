@@ -4,7 +4,28 @@ All notable changes to `sqlite-memory-mcp` are recorded here. This file
 follows the spirit of [Keep a Changelog](https://keepachangelog.com/) and the
 project uses semantic-ish versioning on the `3.x` line.
 
+## Rationyx MCP Kit 1.1.0
+
+- [Download the Kit](https://github.com/RMANOV/sqlite-memory-mcp/releases/tag/rationyx-mcp-v1.1.0) and
+  [verify the RTP distribution](releases/rationyx-mcp-v1.1.0/) before installation.
+  This Kit pins SQLite Memory MCP 3.14.0 and adds checks for plain and
+  gzip restores, a damaged archive and an occupied destination.
+- The Kit has its own release tag. The application version identifies the
+  build used by the installer.
+
 ## Unreleased
+
+### Upgrade and recovery
+
+- Give the gzip-capable application its own version. Earlier source builds
+  and Rationyx MCP Kit 1.0.0 both reported 3.13.5, so pip could retain an
+  older installation even when given an updated application lock.
+- Keep the original kit in a separate environment. Version 3.14.0 can
+  restore both plain v1 and gzip v2 generations. For v1-only readers,
+  create a plain generation with `--no-gzip` or restore a v2 generation
+  with the new CLI to a fresh SQLite file before switching back.
+
+### MCP tools
 
 - Add `explain_approval_impact` to the intel and unified MCP surfaces. Compare
   exact source revisions against separately managed approval snapshots,

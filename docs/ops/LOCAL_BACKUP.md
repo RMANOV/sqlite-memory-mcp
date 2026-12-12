@@ -7,13 +7,21 @@ The CLI and Python API compress new backups with gzip by default. Existing gener
 | `memory.db.gz` | Omit the option or use `--gzip` | Omit `compress` or pass `compress=True` | v2 |
 | `memory.db` | `--no-gzip` | `compress=False` | v1 |
 
-The [signed 1.0.0 kit](../../releases/rationyx-mcp-v1.0.0/) pins an earlier application revision. Its recovery check covers plain SQLite backups. Use a separate [current checkout](../../README.md#development-install) for this CLI. Check the source revision, since the package version alone cannot distinguish the two builds.
+[Kit 1.1.0](../../releases/rationyx-mcp-v1.1.0/) installs the CLI with application 3.14.0.
+The [original Kit 1.0.0](../../releases/rationyx-mcp-v1.0.0/) lacks this
+command. Keep it separate. For installations reporting 3.13.5, check the
+source revision because earlier checkouts shared that version with the kit.
 
 Scripts that open `backup_path` directly with SQLite need the plain format. For either format, pass the generation directory from `path` to `verify_backup(path)` or `restore_backup(path, destination)`. The latter produces a fresh, uncompressed SQLite file.
 
 ## Verify and restore a test copy
 
-Run from the root of a reviewed checkout that includes `tools/memory_backup.py` or from an environment with that revision installed. Use a private, dedicated backup directory and one writer. The commands below refer to an existing **test database** and fresh local paths. Never publish a database, metadata about private tables, a production path or its manifest.
+With Kit 1.1.0, work outside the source checkout and replace `python` below
+with `"$PILOT/venv/bin/python" -I` using the verified target directory as
+`PILOT`. A separate [development checkout](../../README.md#development-install)
+can run the commands as written from its root.
+
+Use a private, dedicated backup directory and one writer. The commands below refer to an existing **test database** and fresh local paths. Never publish a database, metadata about private tables, a production path or its manifest.
 
 ~~~bash
 python -m tools.memory_backup create ./test.db ./new-generations
