@@ -211,18 +211,20 @@ This is convergent validation, not derivative work. The architecture is decided;
 
 ### Pinned install and synthetic demo
 
-For an automated install, start with the [signed Rationyx MCP Kit 1.0.0](releases/rationyx-mcp-v1.0.0/).
-It checks the application wheel, exercises the installed MCP servers and
-restores a disposable SQLite backup. The kit has its own version number.
+For a headless installation on Linux x86-64 with CPython 3.12, follow the
+[Rationyx MCP Kit 1.1.0 verification instructions](releases/rationyx-mcp-v1.1.0/).
+Download `Rationyx-MCP-Kit-1.1.0-RTP.zip` from the [Kit release](https://github.com/RMANOV/sqlite-memory-mcp/releases/tag/rationyx-mcp-v1.1.0).
+Verify the outer manifest, detached signature and all 11 payload files
+before running the installer. The inner ZIP alone is insufficient.
 
-Use [the headless installation procedure](docs/ops/PINNED_INSTALL.md) for
-Linux x86-64 and CPython 3.12. It fetches the application at the full commit
-`f07ce42186af239741b5aeae2668fb85813479ce`, verifies GitHub's signatures,
-installs hash-locked third-party wheels and checks a locally built application
-wheel. Keep the [reviewed locks](docs/ops/pins/) separate from the pinned
-source tree. The project requires Python 3.11 or newer.
+Kit 1.1.0 builds SQLite Memory MCP `3.14.0` from a pinned source tree.
+Prepare a new cache online and install into a fresh environment. The
+offline checks cover installed MCP tools and recovery of both plain and
+gzip backups. Keep the original kit and at least one plain backup.
 
-Kit 1.0.0 installs application version `3.13.5`. This checkout builds `3.14.0`.
+The [Kit 1.0.0 distribution](releases/rationyx-mcp-v1.0.0/) and its
+[manual installation guide](docs/ops/PINNED_INSTALL.md) use separate
+[locks](docs/ops/pins/) for application `3.13.5`.
 The older tag `v3.13.5` lacks
 `explain_approval_impact`. For this capability, require a real tool call on
 Intel or Unified. Core provides nine knowledge-graph tools. A passing doctor
@@ -268,9 +270,10 @@ Keep one verified plain generation outside the rotating backup directory.
 
 ### Claude Code quick start
 
-Complete the [pinned install](docs/ops/PINNED_INSTALL.md) first. Open a fresh
-shell, set `PILOT` to the absolute pilot directory printed at the end of the
-procedure and select an approved database path. Client registration changes
+Complete the [Kit verification and installation](releases/rationyx-mcp-v1.1.0/) first.
+In a fresh shell, set `PILOT` to the absolute path of the verified Kit target
+(the directory containing `venv`) and select an approved database path.
+Client registration changes
 local configuration and is optional. Keep the synthetic check separate.
 Only register servers needed by the client. Use the absolute paths below.
 

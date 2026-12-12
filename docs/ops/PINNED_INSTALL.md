@@ -1,6 +1,10 @@
 # Repeatable headless pilot on Linux
 
-The application source is [RMANOV/sqlite-memory-mcp at f07ce421](https://github.com/RMANOV/sqlite-memory-mcp/commit/f07ce42186af239741b5aeae2668fb85813479ce).
+This manual procedure reproduces **Kit 1.0.0 only**. For 3.14.0 with gzip
+recovery, follow the [Kit 1.1.0 instructions](../../releases/rationyx-mcp-v1.1.0/)
+in a fresh environment. Keep these older lock files separate.
+
+The Kit 1.0.0 application source is [RMANOV/sqlite-memory-mcp at f07ce421](https://github.com/RMANOV/sqlite-memory-mcp/commit/f07ce42186af239741b5aeae2668fb85813479ce).
 This December 2026 commit follows [PR 27](https://github.com/RMANOV/sqlite-memory-mcp/pull/27)
 and includes [PR 28](https://github.com/RMANOV/sqlite-memory-mcp/pull/28).
 The package still reports `3.13.5`. The August tag `v3.13.5` lacks

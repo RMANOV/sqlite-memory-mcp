@@ -4,9 +4,16 @@ All notable changes to `sqlite-memory-mcp` are recorded here. This file
 follows the spirit of [Keep a Changelog](https://keepachangelog.com/) and the
 project uses semantic-ish versioning on the `3.x` line.
 
-## Unreleased
+## Rationyx MCP Kit 1.1.0
 
-## v3.14.0 (candidate)
+- [Download the Kit](https://github.com/RMANOV/sqlite-memory-mcp/releases/tag/rationyx-mcp-v1.1.0) and
+  [verify the RTP distribution](releases/rationyx-mcp-v1.1.0/) before installation.
+  This Kit pins SQLite Memory MCP 3.14.0 and adds checks for plain and
+  gzip restores, a damaged archive and an occupied destination.
+- The Kit has its own release tag. The application version identifies the
+  build used by the installer.
+
+## Unreleased
 
 ### Upgrade and recovery
 

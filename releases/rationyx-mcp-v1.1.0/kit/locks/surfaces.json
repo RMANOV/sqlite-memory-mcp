@@ -1,0 +1,14 @@
+{
+  "server": {
+    "count": 9,
+    "names_sha256": "86e0e467da2351c14e222cb9d2039f0a9a388a2701f1526a693c4dee8d292371"
+  },
+  "intel_server": {
+    "count": 64,
+    "names_sha256": "e08d3406cd3e7b2a77e3f66bb259c8cb837bbacffc3b5ecd09d79b183ea7f02e"
+  },
+  "unified_server": {
+    "count": 110,
+    "names_sha256": "26a359537eba60d1ea3a78044c6e8659ff30fb8c6edbeb0534d844e9cfc60c95"
+  }
+}
