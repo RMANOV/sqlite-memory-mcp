@@ -7,7 +7,7 @@ The CLI and Python API compress new backups with gzip by default. Existing gener
 | `memory.db.gz` | Omit the option or use `--gzip` | Omit `compress` or pass `compress=True` | v2 |
 | `memory.db` | `--no-gzip` | `compress=False` | v1 |
 
-The [signed 1.0.0 kit](../../releases/rationyx-mcp-v1.0.0/) pins an earlier application revision. Its recovery check covers plain SQLite backups. Use a separate [current checkout](../../README.md#development-install) for this CLI. Check the source revision, since the package version alone cannot distinguish the two builds.
+The [signed 1.0.0 kit](../../releases/rationyx-mcp-v1.0.0/) pins an earlier application revision. Its recovery check covers plain SQLite backups. Use a separate [current checkout](../../README.md#development-install) for this CLI. The 3.14.0 candidate separates the new CLI from older 3.13.5 builds. Check the source revision for any installation still reporting 3.13.5, since earlier checkouts shared that version with the kit.
 
 Scripts that open `backup_path` directly with SQLite need the plain format. For either format, pass the generation directory from `path` to `verify_backup(path)` or `restore_backup(path, destination)`. The latter produces a fresh, uncompressed SQLite file.
 

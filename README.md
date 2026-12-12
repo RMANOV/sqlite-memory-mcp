@@ -222,7 +222,8 @@ installs hash-locked third-party wheels and checks a locally built application
 wheel. Keep the [reviewed locks](docs/ops/pins/) separate from the pinned
 source tree. The project requires Python 3.11 or newer.
 
-The installed metadata reads `3.13.5`. The older tag `v3.13.5` lacks
+Kit 1.0.0 installs application version `3.13.5`. This checkout builds `3.14.0`.
+The older tag `v3.13.5` lacks
 `explain_approval_impact`. For this capability, require a real tool call on
 Intel or Unified. Core provides nine knowledge-graph tools. A passing doctor
 alone cannot establish feature availability.
@@ -260,7 +261,10 @@ Each new generation contains `memory.db.gz` and `manifest.json`. Use the
 returned `path` to [verify and restore](docs/ops/LOCAL_BACKUP.md) a separate
 SQLite file. For scripts that open the snapshot directly with SQLite, use
 `--no-gzip` or `db_utils.create_backup(..., compress=False)`. The signed
-1.0.0 kit pins an earlier revision without this CLI.
+1.0.0 kit pins an earlier revision without this CLI. Install 3.14.0 in a
+separate environment and retain the original kit. Before rolling back, use
+the newer CLI to restore any gzip generation into a fresh SQLite file.
+Keep one verified plain generation outside the rotating backup directory.
 
 ### Claude Code quick start
 
