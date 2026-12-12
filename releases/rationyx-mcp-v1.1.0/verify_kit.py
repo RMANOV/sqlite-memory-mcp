@@ -1,7 +1,9 @@
 """Verify the Rationyx MCP Kit 1.1.0 release archive before extracting any installer."""
 import argparse
 import hashlib
+import io
 import json
+import os
 from pathlib import Path
 import re
 import stat
@@ -24,16 +26,36 @@ def require(condition, reason):
         raise ValueError(reason)
 
 
+def read_archive(path):
+    """Read one bounded snapshot of a regular download from a private directory."""
+    limit = 2_000_000
+    before = path.lstat()
+    require(stat.S_ISREG(before.st_mode), "Expected a regular archive file")
+    require(0 < before.st_size <= limit, "Unexpected archive size")
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_NOCTTY
+    with os.fdopen(os.open(path, flags), "rb") as stream:
+        opened = os.fstat(stream.fileno())
+        require(stat.S_ISREG(opened.st_mode), "Expected a regular archive file")
+        require(os.path.samestat(before, opened), "Archive changed during open")
+        data = stream.read(limit + 1)
+    require(len(data) == before.st_size, "Archive size changed during read")
+    return data
+
+
 def verify(archive, digest, pin):
     require(re.fullmatch("[a-f0-9]{64}", digest), "Invalid manifest hash")
     require(re.fullmatch(r"SHA256:[A-Za-z0-9+/]{43}", pin), "Invalid fingerprint")
-    require(archive.stat().st_size <= 2_000_000, "Unexpected archive size")
-    with zipfile.ZipFile(archive) as source:
+    with zipfile.ZipFile(io.BytesIO(read_archive(archive))) as source:
         entries = source.infolist()
         require(len(entries) == len(set(source.namelist())) == 13, "Unexpected inventory")
         for item in entries:
             require(item.file_size <= 500_000, "Unexpected member size")
-            require(stat.S_ISREG(item.external_attr >> 16), "Expected regular files")
+            # The published RTP container is a POSIX archive. Do not accept
+            # repackaged copies with ambiguous or missing file types.
+            require(
+                item.create_system == 3 and stat.S_ISREG(item.external_attr >> 16),
+                "Expected POSIX regular entries in the original distribution",
+            )
             require(item.filename == item.orig_filename, "Ambiguous name")
         raw = source.read("manifest.json")
         require(hashlib.sha256(raw).hexdigest() == digest, "Unexpected manifest")

@@ -4,7 +4,7 @@ This release builds SQLite Memory MCP 3.14.0 for Linux x86-64, CPython 3.12 and 
 
 ## Verify the distribution
 
-Download [Rationyx-MCP-Kit-1.1.0-RTP.zip](https://github.com/RMANOV/sqlite-memory-mcp/releases/download/rationyx-mcp-v1.1.0/Rationyx-MCP-Kit-1.1.0-RTP.zip) into a fresh private directory. Use a reviewed copy of [verify_kit.py](verify_kit.py) with [release-v1.pub](release-v1.pub) beside it. The verifier requires Python 3.12 and OpenSSH with SSHSIG support. Review the verifier separately before running it.
+Download [Rationyx-MCP-Kit-1.1.0-RTP.zip](https://github.com/RMANOV/sqlite-memory-mcp/releases/download/rationyx-mcp-v1.1.0/Rationyx-MCP-Kit-1.1.0-RTP.zip) into a fresh private directory. Use the downloaded file directly. The verifier expects regular POSIX entries from the original release ZIP and rejects symlinks or repackaged copies with missing file types. Use a reviewed copy of [verify_kit.py](verify_kit.py) with [release-v1.pub](release-v1.pub) beside it. The verifier requires Python 3.12 and OpenSSH with SSHSIG support. Review the verifier separately before running it.
 
 Obtain the approved SHA-256 of manifest.json and the current Release v1 fingerprint independently from Rationyx. Confirm the key is still authorized. The public key file here is for comparison only. The new OpenSSH signing profile differs from the release-specific PEM key used by [Kit 1.0.0](../rationyx-mcp-v1.0.0/).
 

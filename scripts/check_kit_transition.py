@@ -33,16 +33,36 @@ def check(ok, message):
         raise RuntimeError(message)
 
 
-def git(*args):
-    return subprocess.check_output(["git", *args], cwd=ROOT, text=True).strip()
-
-
 def build_pair(tmp, env, run, builder):
+    def git(*args, cwd=ROOT):
+        # Use the same clean environment for the checkout and extracted source.
+        return run(
+            "git",
+            "-c",
+            f"core.hooksPath={os.devnull}",
+            "-c",
+            f"core.attributesFile={os.devnull}",
+            "-c",
+            "core.fsmonitor=false",
+            "-C",
+            cwd,
+            *args,
+        )
+
     check(git("rev-parse", f"HEAD:{KIT}") == KIT_TREE, "Kit 1.0.0 tree changed")
     check(
         git("rev-parse", "HEAD:docs/ops/pins") == PINS_TREE, "Kit 1.0.0 locks changed"
     )
-    git("diff", "--exit-code", "HEAD", "--", KIT, "docs/ops/pins")
+    git(
+        "diff",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--exit-code",
+        "HEAD",
+        "--",
+        KIT,
+        "docs/ops/pins",
+    )
 
     def build(label, revision):
         env["SOURCE_DATE_EPOCH"] = git("show", "-s", "--format=%ct", revision)
@@ -53,14 +73,12 @@ def build_pair(tmp, env, run, builder):
             source.extractall(src)
         if label == "candidate":
             # Use exactly the same base + delta and reproducible timestamp as pilot.py.
-            run(
-                "git",
-                "-C",
-                src,
+            git(
                 "apply",
                 "--no-index",
                 "--whitespace=error",
                 CANDIDATE / "application.patch",
+                cwd=src,
             )
             env["SOURCE_DATE_EPOCH"] = "1797097306"
         dist = tmp / (label + "-dist")
@@ -227,6 +245,11 @@ def main():
             HOME=name,
             TMPDIR=name,
             LC_ALL="C.UTF-8",
+            GIT_CONFIG_NOSYSTEM="1",
+            GIT_CONFIG_GLOBAL=os.devnull,
+            GIT_ATTR_NOSYSTEM="1",
+            GIT_NO_REPLACE_OBJECTS="1",
+            GIT_TERMINAL_PROMPT="0",
             SQLITE_MEMORY_DB=str(tmp / "demo.db"),
             SQLITE_MEMORY_LOG_DIR=str(tmp / "logs"),
             PIP_CONFIG_FILE=os.devnull,
