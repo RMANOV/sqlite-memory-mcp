@@ -7,6 +7,7 @@ utilities used by server.py, task_tray.py, and utility scripts.
 from __future__ import annotations
 
 import base64
+import gzip
 import hashlib
 import inspect
 import json
@@ -25,12 +26,13 @@ import threading
 import tempfile
 import time
 import uuid
+import zlib
 from collections import Counter
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 
 # Suppress console windows on Windows when spawning git/gh from GUI
 _NOWIN: dict = (
@@ -1135,10 +1137,13 @@ BACKUP_ROOT = os.environ.get(
 )
 BACKUP_GENERATIONS = _env_int("SQLITE_MEMORY_BACKUP_GENERATIONS", 7, minimum=1)
 
-BACKUP_MANIFEST_VERSION = 1
+_BACKUP_PLAIN_VERSION = 1
+_BACKUP_GZIP_VERSION = 2
+BACKUP_MANIFEST_VERSION = _BACKUP_GZIP_VERSION
 _BACKUP_STAMP_FMT = "%Y%m%dT%H%M%SZ"
 _BACKUP_GENERATION_RE = re.compile(r"^\d{8}T\d{6}Z(-[A-Za-z0-9._-]+)?$")
 _BACKUP_DB_NAME = "memory.db"
+_BACKUP_GZIP_NAME = "memory.db.gz"
 _BACKUP_MANIFEST_NAME = "manifest.json"
 _BACKUP_INCOMING_PREFIX = ".incoming-"
 _BACKUP_INCOMING_MAX_AGE = 24 * 3600
@@ -1272,17 +1277,124 @@ def _is_own_generation(path: Path) -> bool:
     dropped into the directory by hand fails at least one of those tests and is
     therefore never a deletion candidate.
     """
-    if not path.is_dir() or not _BACKUP_GENERATION_RE.match(path.name):
-        return False
-    if not (path / _BACKUP_DB_NAME).is_file():
-        return False
-    manifest = path / _BACKUP_MANIFEST_NAME
-    if not manifest.is_file():
+    if path.is_symlink() or not _BACKUP_GENERATION_RE.fullmatch(path.name):
         return False
     try:
-        return "manifest_version" in json.loads(manifest.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        _read_generation(path)
+        return True
+    except (BackupError, OSError):
         return False
+
+
+def _read_generation(gen: Path) -> tuple[dict[str, Any], Path]:
+    manifest_file = gen / _BACKUP_MANIFEST_NAME
+    if manifest_file.is_symlink() or not manifest_file.is_file():
+        raise BackupError(f"No regular backup manifest at {manifest_file}")
+    try:
+        manifest = json.loads(manifest_file.read_text(encoding="utf-8"))
+    except ValueError as exc:
+        raise BackupError(f"Invalid manifest at {manifest_file}: {exc}") from exc
+    if not isinstance(manifest, dict):
+        raise BackupError("Expected a backup manifest object")
+    version = manifest.get("manifest_version")
+    if type(version) is not int:
+        raise BackupError("Invalid backup manifest version")
+    if version == _BACKUP_PLAIN_VERSION:
+        name = _BACKUP_DB_NAME
+    elif version == _BACKUP_GZIP_VERSION:
+        name = _BACKUP_GZIP_NAME
+        if manifest.get("format") != "gzip" or manifest.get("compression_level") != 6:
+            raise BackupError("Invalid gzip format or compression level")
+    else:
+        raise BackupError(f"Unknown backup manifest version: {version}")
+    if manifest.get("backup_file") != name:
+        raise BackupError(f"Expected backup_file {name!r} in manifest")
+    sizes = ["backup_bytes"]
+    hashes = ["sha256"] if manifest.get("sha256") is not None else []
+    if version == _BACKUP_GZIP_VERSION:
+        sizes.append("snapshot_bytes")
+        hashes = ["sha256", "snapshot_sha256"]
+    for field in sizes:
+        if type(manifest.get(field)) is not int or manifest[field] < 0:
+            raise BackupError(f"Invalid manifest {field}")
+    for field in hashes:
+        digest = manifest.get(field)
+        if not isinstance(digest, str) or not re.fullmatch(r"[a-f0-9]{64}", digest):
+            raise BackupError(f"Invalid manifest {field}")
+    if type(manifest.get("schema_objects")) is not int or not isinstance(
+        manifest.get("row_counts"), dict
+    ):
+        raise BackupError("Invalid schema or row counts in backup manifest")
+    payload = gen / name
+    if payload.is_symlink() or not payload.is_file():
+        raise BackupError(f"No regular backup payload at {payload}")
+    return manifest, payload
+
+
+def _require_free(directory: Path, size: int) -> None:
+    available = shutil.disk_usage(directory).free
+    if available < size:
+        raise BackupError(
+            f"Insufficient free space at {directory}: need {size}, have {available}"
+        )
+
+
+def _sync_backup_directory(directory: Path) -> None:
+    """Persist directory entries where POSIX directory descriptors are available."""
+    if os.name == "posix":
+        fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
+
+def _stream_snapshot(reader: BinaryIO, size: int, target: BinaryIO | None = None) -> str:
+    """Hash and optionally copy exactly size bytes, including a final EOF/CRC read."""
+    digest = hashlib.sha256()
+    remaining = size
+    while block := reader.read(min(1 << 20, remaining + 1)):
+        remaining -= len(block)
+        if remaining < 0:
+            raise BackupError("Snapshot exceeds declared size")
+        digest.update(block)
+        if target is not None:
+            target.write(block)
+    if remaining:
+        raise BackupError(f"Snapshot is {remaining} bytes shorter than declared")
+    return digest.hexdigest()
+
+
+def _gzip_snapshot(db_file: Path) -> dict[str, Any]:
+    raw_size = db_file.stat().st_size
+    # zlib's conservative default deflateBound plus room for the gzip wrapper.
+    bound = raw_size + (raw_size >> 12) + (raw_size >> 14) + (raw_size >> 25) + 64
+    _require_free(db_file.parent, bound)
+    archive = db_file.with_name(_BACKUP_GZIP_NAME)
+    with archive.open("xb") as out, db_file.open("rb") as src:
+        os.chmod(archive, _BACKUP_FILE_MODE)
+        with gzip.GzipFile(
+            filename="", mode="wb", fileobj=out, compresslevel=6, mtime=0
+        ) as writer:
+            digest = _stream_snapshot(src, raw_size, writer)
+        out.flush()
+        os.fsync(out.fileno())
+    # Verify the finished, closed archive independently before discarding the snapshot.
+    with gzip.open(archive, "rb") as reader:
+        if _stream_snapshot(reader, raw_size) != digest:
+            raise BackupError("Snapshot sha256 mismatch after gzip readback")
+    storage = {
+        "manifest_version": _BACKUP_GZIP_VERSION,
+        "format": "gzip",
+        "compression_level": 6,
+        "backup_file": archive.name,
+        "backup_bytes": archive.stat().st_size,
+        "sha256": _sha256_file(str(archive)),
+        "snapshot_bytes": raw_size,
+        "snapshot_sha256": digest,
+    }
+    db_file.unlink()
+    return storage
 
 
 def _reserve_generation(root: Path, generation: str) -> Path:
@@ -1343,7 +1455,7 @@ def _publish_generation(staging: Path, final: Path) -> None:
     So on Windows the reserved directory is never given up. Its *contents* are
     moved in instead, with the manifest last. Publishing stops being atomic at
     the filesystem level and becomes atomic at the level that actually decides:
-    :func:`_is_own_generation` requires both ``memory.db`` and a readable
+    :func:`_is_own_generation` requires the payload and its readable
     manifest, so a half-moved directory is not a generation to `list_backups`,
     to retention, or to the operator. A move interrupted midway therefore
     leaves something inert rather than something mistakable for a good backup —
@@ -1382,18 +1494,20 @@ def create_backup(
     pages: int = 0,
     row_counts: bool = True,
     checksum: bool = True,
+    compress: bool = True,
     timeout: float = 30.0,
     now: datetime | None = None,
 ) -> dict[str, Any]:
     """Take one verified, crash-consistent generation of ``db_path``.
 
-    Writes ``<backup_dir>/<UTC stamp>[-label]/`` containing ``memory.db`` and a
-    ``manifest.json`` (per-table row counts, schema object count, sha256), both
-    mode 0600 inside a 0700 directory. The generation directory is assembled
-    under a hidden ``.incoming-*`` name and renamed into place only after
-    ``PRAGMA quick_check`` passes, so a half-written generation is never
-    mistaken for a good one. The oldest generations beyond ``generations`` are
-    then removed; the generation just written is never a removal candidate.
+    Writes ``memory.db.gz`` and ``manifest.json`` in a new generation directory
+    under ``backup_dir`` (POSIX modes 0600 for files, 0700 for the directory).
+    Pass ``compress=False`` to keep a plain ``memory.db`` for v1 readers.
+    Use ``restore_backup`` to recover either format as a new SQLite file.
+
+    The snapshot passes ``PRAGMA quick_check`` before publication. Gzip output
+    also passes a decompression check. Rotation covers both formats and
+    excludes the newly published generation.
 
     The source is opened ``mode=ro`` and is left byte-identical, sidecars
     included. The single exception is a source whose WAL needs recovery: that
@@ -1402,6 +1516,9 @@ def create_backup(
 
     This function is deliberately *not* wired to a timer or to server startup —
     scheduling is a separate, reviewed decision.
+
+    For gzip level 6 both the archive and snapshot hashes are mandatory.
+    The ``checksum`` switch applies only to plain backups.
 
     Raises ``BackupError`` if the source is missing or the copy fails
     verification. Returns the manifest.
@@ -1453,6 +1570,10 @@ def create_backup(
             raise BackupError(str(exc)) from exc
         try:
             try:
+                if compress:
+                    pages_in_source = src.execute("PRAGMA page_count").fetchone()[0]
+                    page_bytes = src.execute("PRAGMA page_size").fetchone()[0]
+                    _require_free(staging, pages_in_source * page_bytes)
                 _backup_to(src, str(dest_file), pages)
             except sqlite3.OperationalError as exc:
                 if not any(m in str(exc).lower() for m in _BACKUP_READONLY_MARKERS):
@@ -1485,6 +1606,15 @@ def create_backup(
                 f"quick_check failed on {dest_file}: {report['quick_check']}"
             )
 
+        if compress:
+            storage = _gzip_snapshot(dest_file)
+        else:
+            storage = {
+                "manifest_version": _BACKUP_PLAIN_VERSION,
+                "backup_file": _BACKUP_DB_NAME,
+                "backup_bytes": dest_file.stat().st_size,
+                "sha256": _sha256_file(str(dest_file)) if checksum else None,
+            }
         # Claim the published name BEFORE writing the manifest, so the manifest
         # can name the directory it will actually live in. A same-second
         # collision changes that name, and a manifest that disagreed with its
@@ -1493,15 +1623,12 @@ def create_backup(
         final = _reserve_generation(root, generation)
 
         manifest: dict[str, Any] = {
-            "manifest_version": BACKUP_MANIFEST_VERSION,
+            **storage,
             "generation": final.name,
             "created_at": stamp_dt.strftime("%Y-%m-%dT%H:%M:%SZ"),
             "label": label,
             "source_path": source,
             "source_bytes": os.path.getsize(source),
-            "backup_file": _BACKUP_DB_NAME,
-            "backup_bytes": os.path.getsize(dest_file),
-            "sha256": _sha256_file(str(dest_file)) if checksum else None,
             "sqlite_version": sqlite3.sqlite_version,
             "python_version": sys.version.split()[0],
             "duration_seconds": round(time.monotonic() - started, 3),
@@ -1514,7 +1641,15 @@ def create_backup(
         )
         os.chmod(manifest_file, _BACKUP_FILE_MODE)
 
+        if compress:
+            with manifest_file.open("r+b") as output:
+                os.fsync(output.fileno())
+            _sync_backup_directory(staging)
         _publish_generation(staging, final)
+        if compress:
+            # Finish publication before previous generations become eligible
+            # for pruning, even when retention is configured to keep one.
+            _sync_backup_directory(root)
     except BaseException:
         shutil.rmtree(staging, ignore_errors=True)
         if final is not None:
@@ -1529,7 +1664,7 @@ def create_backup(
         raise
 
     manifest["path"] = str(final)
-    manifest["backup_path"] = str(final / _BACKUP_DB_NAME)
+    manifest["backup_path"] = str(final / manifest["backup_file"])
 
     # Retention sorts by name, and the name is a timestamp. A clock that steps
     # backwards (an NTP correction landing mid-backup) therefore put the *new*
@@ -1542,41 +1677,32 @@ def create_backup(
     candidates = [p for p in existing if p != final_str]
     room = keep - 1 if len(candidates) < len(existing) else keep
     pruned: list[str] = []
+    prune_errors: dict[str, str] = {}
     for stale in candidates[: max(0, len(candidates) - max(0, room))]:
-        shutil.rmtree(stale, ignore_errors=True)
-        pruned.append(stale)
+        try:
+            shutil.rmtree(stale)
+        except OSError as exc:
+            prune_errors[stale] = str(exc)
+        else:
+            pruned.append(stale)
     if not final.is_dir():
         # Unreachable via retention now; a concurrent backup process could still
         # remove it. Better a loud failure than a manifest naming a dead path.
         raise BackupError(f"Backup disappeared during retention: {final}")
     manifest["pruned"] = pruned
+    if prune_errors:
+        manifest["prune_errors"] = prune_errors
     manifest["generations_kept"] = list_backups(str(root))
     return manifest
 
 
-def verify_backup(generation_path: str) -> dict[str, Any]:
-    """Re-check a stored generation against its own manifest.
-
-    A manifest that nobody ever re-reads is a promise, not a guarantee — this
-    re-runs ``quick_check``, re-hashes the file and diffs the row counts.
-    """
-    gen = Path(generation_path)
-    db_file = gen / _BACKUP_DB_NAME
-    manifest_file = gen / _BACKUP_MANIFEST_NAME
-    problems: list[str] = []
-    if not db_file.is_file():
-        raise BackupError(f"No backup database at {db_file}")
-    if not manifest_file.is_file():
-        raise BackupError(f"No manifest at {manifest_file}")
-
-    manifest = json.loads(manifest_file.read_text(encoding="utf-8"))
+def _inspect_snapshot(
+    db_file: Path, manifest: dict[str, Any]
+) -> tuple[dict[str, Any], list[str]]:
     report = inspect_database(str(db_file), row_counts=True)
+    problems = []
     if not report["quick_check_ok"]:
         problems.append(f"quick_check: {report['quick_check']}")
-    if manifest.get("sha256"):
-        actual = _sha256_file(str(db_file))
-        if actual != manifest["sha256"]:
-            problems.append(f"sha256 mismatch: {actual} != {manifest['sha256']}")
     if manifest.get("schema_objects") != report["schema_objects"]:
         problems.append(
             f"schema objects: {report['schema_objects']} != "
@@ -1584,13 +1710,124 @@ def verify_backup(generation_path: str) -> dict[str, Any]:
         )
     recorded = manifest.get("row_counts") or {}
     for table, expected in recorded.items():
-        actual_rows = report["row_counts"].get(table)
-        if actual_rows != expected:
+        if table not in report["row_counts"]:
+            problems.append(f"Table absent from snapshot: {table}")
+        elif (actual_rows := report["row_counts"][table]) != expected:
             problems.append(f"rows[{table}]: {actual_rows} != {expected}")
     missing = set(report["row_counts"]) - set(recorded)
     if recorded and missing:
         problems.append(f"tables absent from manifest: {sorted(missing)}")
+    return report, problems
+
+
+def _stage_snapshot(
+    payload: Path, manifest: dict[str, Any], directory: Path
+) -> tuple[Path, str]:
+    """Materialize and check the stored bytes in a private directory.
+
+    Verification may use the system temporary directory. Restore stages on
+    the destination filesystem so it can publish the file with a hard link.
+    """
+    if payload.stat().st_size != manifest["backup_bytes"]:
+        raise BackupError("Stored backup size mismatch")
+    compressed = manifest["manifest_version"] == _BACKUP_GZIP_VERSION
+    size = manifest["snapshot_bytes"] if compressed else manifest["backup_bytes"]
+    _require_free(directory, size)
+    db_file = directory / _BACKUP_DB_NAME
+    with payload.open("rb") as source, db_file.open("xb") as target:
+        os.chmod(db_file, _BACKUP_FILE_MODE)
+        if compressed:
+            if _stream_snapshot(source, manifest["backup_bytes"]) != manifest["sha256"]:
+                raise BackupError("Archive sha256 mismatch")
+            source.seek(0)
+            try:
+                with gzip.GzipFile(fileobj=source, mode="rb") as reader:
+                    digest = _stream_snapshot(reader, size, target)
+            except (gzip.BadGzipFile, EOFError, zlib.error) as exc:
+                raise BackupError(f"Invalid gzip archive: {exc}") from exc
+        else:
+            digest = _stream_snapshot(source, size, target)
+    expected = manifest["snapshot_sha256"] if compressed else manifest.get("sha256")
+    if expected is not None and digest != expected:
+        raise BackupError("Snapshot sha256 mismatch")
+    # Re-open the actual output, including for legacy backups with no recorded hash.
+    if db_file.stat().st_size != size or _sha256_file(str(db_file)) != digest:
+        raise BackupError("Staged snapshot size or sha256 mismatch")
+    return db_file, digest
+
+
+def verify_backup(generation_path: str) -> dict[str, Any]:
+    """Check stored bytes, SQLite integrity and recorded schema/row counts."""
+    gen = Path(generation_path)
+    if not any((gen / name).is_file() for name in (_BACKUP_DB_NAME, _BACKUP_GZIP_NAME)):
+        raise BackupError(f"No backup database at {gen}")
+    if not (gen / _BACKUP_MANIFEST_NAME).is_file():
+        raise BackupError(f"No manifest at {gen / _BACKUP_MANIFEST_NAME}")
+    report: dict[str, Any] = {}
+    try:
+        manifest, payload = _read_generation(gen)
+        if manifest["manifest_version"] == _BACKUP_GZIP_VERSION:
+            with tempfile.TemporaryDirectory(prefix="sqlite-memory-verify-") as directory:
+                db_file, _ = _stage_snapshot(payload, manifest, Path(directory))
+                report, problems = _inspect_snapshot(db_file, manifest)
+        else:
+            report, problems = _inspect_snapshot(payload, manifest)
+            if payload.stat().st_size != manifest["backup_bytes"]:
+                problems.append("Stored backup size mismatch")
+            if manifest.get("sha256") and _sha256_file(str(payload)) != manifest["sha256"]:
+                problems.append("Snapshot sha256 mismatch")
+    except (BackupError, sqlite3.Error) as exc:
+        problems = [str(exc)]
     return {"path": str(gen), "ok": not problems, "problems": problems, **report}
+
+
+def _require_new_database_path(dest: Path, source_generation: Path) -> Path:
+    for suffix in ("", "-wal", "-shm", "-journal"):
+        item = str(dest) + suffix
+        if os.path.lexists(item):
+            raise FileExistsError(f"Restore destination or SQLite sidecar already exists: {item}")
+    destination = dest.resolve()
+    if destination.is_relative_to(source_generation) or any(
+        _is_own_generation(parent) for parent in destination.parents
+    ):
+        raise BackupError("Restore destination must be outside all backup generations")
+    return destination
+
+
+def restore_backup(generation_path: str, dest_path: str) -> dict[str, Any]:
+    """Verify a generation and publish its snapshot at a new path without replacement."""
+    gen = Path(generation_path)
+    dest = Path(dest_path)
+    source_generation = gen.resolve()
+    destination = _require_new_database_path(dest, source_generation)
+    manifest, payload = _read_generation(gen)
+    for database in (DB_PATH, manifest.get("source_path")):
+        if isinstance(database, str) and destination == Path(database).resolve():
+            raise BackupError("Restore destination must be separate from the source database")
+    if os.path.normcase(destination.name).endswith(("-wal", "-shm", "-journal")):
+        raise BackupError("Restore destination must not be a SQLite sidecar")
+    with tempfile.TemporaryDirectory(prefix=".restore-", dir=dest.parent) as temp_dir:
+        db_file, digest = _stage_snapshot(payload, manifest, Path(temp_dir))
+        try:
+            report, problems = _inspect_snapshot(db_file, manifest)
+        except sqlite3.Error as exc:
+            raise BackupError(f"Invalid snapshot database: {exc}") from exc
+        if problems:
+            raise BackupError("; ".join(problems))
+        size = db_file.stat().st_size
+        _require_new_database_path(dest, source_generation)
+        # One no-replace publication on the destination filesystem. A competing
+        # creator wins or gets EEXIST; neither creator overwrites the other.
+        os.link(db_file, dest)
+    return {
+        "ok": True,
+        "path": str(gen),
+        "dest_path": str(dest),
+        "sha256": digest,
+        "bytes": size,
+        "manifest_checksum_verified": manifest.get("sha256") is not None,
+        **report,
+    }
 
 
 # ── Git helpers ──────────────────────────────────────────────────────────

@@ -37,6 +37,10 @@ hook directory and rewrites the runtime parity manifest.
 
 ## Export and attachment contract
 
+A [local SQLite backup](LOCAL_BACKUP.md) preserves attachment records.
+Keep a separate copy of the external attachment files and test both during
+recovery. Bridge synchronization can propagate removals to other devices.
+
 Task export eligibility and attachment retention are separate contracts:
 
 - `task_attachments.status = 'active'` with a valid `stored_relpath` keeps the

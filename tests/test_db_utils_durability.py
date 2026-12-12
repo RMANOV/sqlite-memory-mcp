@@ -106,13 +106,14 @@ def _hot_wal_db(path, *, rows: int = 4000):
 # ── Change 1: backups ─────────────────────────────────────────────────────
 
 
-def test_backup_produces_verified_generation(tmp_path):
+def test_plain_backup_produces_verified_generation(tmp_path):
     src = tmp_path / "memory.db"
     conn = _make_db(src)
     conn.close()
 
-    manifest = create_backup(str(src), backup_dir=str(tmp_path / "b"))
+    manifest = create_backup(str(src), backup_dir=str(tmp_path / "b"), compress=False)
 
+    assert manifest["manifest_version"] == 1
     assert manifest["quick_check"] == ["ok"]
     assert manifest["row_counts"] == {"tasks": 500, "odd name": 500}
     assert manifest["total_rows"] == 1000
@@ -161,16 +162,19 @@ def test_backup_produces_verified_generation(tmp_path):
         "this is skipped as unenforceable, not as satisfied."
     ),
 )
-def test_backup_uses_0600_files_in_a_0700_directory(tmp_path):
+@pytest.mark.parametrize(
+    "compress,filename", [(False, "memory.db"), (True, "memory.db.gz")]
+)
+def test_backup_uses_0600_files_in_a_0700_directory(tmp_path, compress, filename):
     src = tmp_path / "memory.db"
     _make_db(src, rows=10).close()
     root = tmp_path / "b"
 
-    manifest = create_backup(str(src), backup_dir=str(root))
+    manifest = create_backup(str(src), backup_dir=str(root), compress=compress)
     gen = root / manifest["generation"]
 
     assert oct(gen.stat().st_mode & 0o777) == "0o700"
-    assert oct((gen / "memory.db").stat().st_mode & 0o777) == "0o600"
+    assert oct((gen / filename).stat().st_mode & 0o777) == "0o600"
     assert oct((gen / "manifest.json").stat().st_mode & 0o777) == "0o600"
     assert oct(root.stat().st_mode & 0o777) == "0o700"
 
@@ -415,7 +419,7 @@ def test_backup_failure_leaves_no_partial_generation(tmp_path, monkeypatch):
 def test_verify_backup_detects_tampering(tmp_path):
     src = tmp_path / "memory.db"
     _make_db(src, rows=20).close()
-    manifest = create_backup(str(src), backup_dir=str(tmp_path / "b"))
+    manifest = create_backup(str(src), backup_dir=str(tmp_path / "b"), compress=False)
     gen = tmp_path / "b" / manifest["generation"]
 
     conn = sqlite3.connect(str(gen / "memory.db"), isolation_level=None)

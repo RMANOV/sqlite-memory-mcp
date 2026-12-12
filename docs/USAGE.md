@@ -5,7 +5,7 @@ wiring it into Claude Code or Codex. For background and design rationale, see
 the project `README.md`.
 
 `sqlite-memory-mcp` is a local-first, SQLite-backed memory layer for coding
-agents. All data lives in one SQLite database file with WAL-mode concurrency
+agents. The servers share a SQLite database with WAL-mode concurrency
 and FTS5 full-text search. There is no server to host and no external service
 to sign up for.
 
@@ -183,6 +183,24 @@ product center or a required baseline.
 ---
 
 ## 4. Where to go next
+
+### Back up a local database
+
+The signed 1.0.0 pilot above pins an earlier revision. For this command, use a
+separate [development checkout](../README.md#development-install) containing
+`tools/memory_backup.py`. Leave `$PILOT` and its locked dependencies intact.
+
+```bash
+python -m tools.memory_backup create ./test.db ./new-generations
+```
+
+Use an existing test database and a dedicated private backup directory. The CLI
+keeps all generations unless you request rotation with `--keep N`. Gzip is
+the default. Choose `--no-gzip` for readers that need a plain SQLite file.
+Follow the [restore drill](ops/LOCAL_BACKUP.md#verify-and-restore-a-test-copy)
+before relying on the backup. Back up external attachment files separately.
+
+### More resources
 
 - `README.md` — full feature overview, architecture, schema, and the canonical
   Tool Reference.

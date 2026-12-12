@@ -10,7 +10,7 @@ Claude and Codex can share one provenance-rich knowledge graph with approval-awa
 
 [![CI](https://github.com/RMANOV/sqlite-memory-mcp/actions/workflows/ci.yml/badge.svg)](https://github.com/RMANOV/sqlite-memory-mcp/actions/workflows/ci.yml)
 
-It is a production-quality, local-first MCP memory stack: a single SQLite file under WAL concurrency (10+ sessions), FTS5 BM25 search, session tracking, task management, bridge sync, collaboration workflows, and a native system-tray task manager. The core 9 knowledge-graph tools are drop-in compatible with `@modelcontextprotocol/server-memory`; companion FastMCP micro-servers add more tools for sessions, tasks, bridge sync, collaboration, entity linking, and intelligence/multi-agent workflows. A PyQt6 desktop app and standalone automation scripts ship alongside. See the [Tool Reference](#tool-reference) for the exact per-server tool counts.
+It is a production-quality, local-first MCP memory stack: a shared SQLite database under WAL concurrency (10+ sessions), FTS5 BM25 search, session tracking, task management, bridge sync, collaboration workflows, and a native system-tray task manager. The core 9 knowledge-graph tools are drop-in compatible with `@modelcontextprotocol/server-memory`; companion FastMCP micro-servers add more tools for sessions, tasks, bridge sync, collaboration, entity linking, and intelligence/multi-agent workflows. A PyQt6 desktop app and standalone automation scripts ship alongside. See the [Tool Reference](#tool-reference) for the exact per-server tool counts.
 
 ### Technical deep-dives
 
@@ -28,7 +28,7 @@ Existing MCP memory servers use JSONL files, cloud APIs, or heavyweight database
 
 SQLite hits the sweet spot:
 
-- **Single file** -- `memory.db` is the entire database. Back it up with `cp`.
+- **Online backups** — [Take a consistent snapshot](#local-backups) including committed writes in the WAL. Copying a live `memory.db` alone can miss those writes.
 - **Zero config** -- No server process, no Docker, no API keys.
 - **ACID transactions** -- Writes never corrupt, even on power loss.
 - **WAL mode** -- Multiple concurrent readers and writers. 10+ Claude Code sessions, no conflicts.
@@ -245,6 +245,22 @@ python -m venv .venv
 . .venv/bin/activate
 python -m pip install -e ".[gui,dev]"
 ```
+
+### Local backups
+
+This checkout creates gzip snapshots by default. Try it with an existing
+test database and a dedicated private directory.
+
+```bash
+python -m tools.memory_backup create ./test.db ./new-generations
+python -m tools.memory_backup list ./new-generations
+```
+
+Each new generation contains `memory.db.gz` and `manifest.json`. Use the
+returned `path` to [verify and restore](docs/ops/LOCAL_BACKUP.md) a separate
+SQLite file. For scripts that open the snapshot directly with SQLite, use
+`--no-gzip` or `db_utils.create_backup(..., compress=False)`. The signed
+1.0.0 kit pins an earlier revision without this CLI.
 
 ### Claude Code quick start
 

@@ -124,7 +124,10 @@ def test_two_backups_in_the_same_second_both_survive(tmp_path):
     assert len(list_backups(str(root))) == 2
 
 
-def test_the_publish_contract_holds_end_to_end(tmp_path, monkeypatch):
+@pytest.mark.parametrize(
+    "compress,filename", [(False, "memory.db"), (True, "memory.db.gz")]
+)
+def test_the_publish_contract_holds_end_to_end(tmp_path, monkeypatch, compress, filename):
     """One test for the whole publish contract, because the parts interact.
 
     Windows cannot rename a directory onto an existing one, so the reserved
@@ -174,7 +177,9 @@ def test_the_publish_contract_holds_end_to_end(tmp_path, monkeypatch):
         made = [
             f.result(timeout=60)
             for f in [
-                pool.submit(create_backup, str(src), backup_dir=str(root), now=FIXED)
+                pool.submit(
+                    create_backup, str(src), backup_dir=str(root), now=FIXED, compress=compress
+                )
                 for _ in range(2)
             ]
         ]
@@ -188,7 +193,7 @@ def test_the_publish_contract_holds_end_to_end(tmp_path, monkeypatch):
     published = list_backups(str(root))
     assert len(published) == 2, f"unexpected generations on disk: {published}"
     for path in published:
-        assert (Path(path) / "memory.db").is_file()
+        assert (Path(path) / filename).is_file()
         assert (Path(path) / "manifest.json").is_file()
 
     # 3. The manifest arrives last. On POSIX the directory moves in one step,
@@ -206,7 +211,7 @@ def test_the_publish_contract_holds_end_to_end(tmp_path, monkeypatch):
             assert order[-1] == "manifest.json", (
                 f"{generation} did not receive its manifest last: {order}"
             )
-            assert "memory.db" in order[:-1], (
+            assert filename in order[:-1], (
                 f"{generation} published a manifest without the database "
                 f"already in place: {order}"
             )
@@ -214,7 +219,7 @@ def test_the_publish_contract_holds_end_to_end(tmp_path, monkeypatch):
     # 4. The completeness rule is what the reader actually enforces.
     half = root / "20260101T000000Z"
     half.mkdir()
-    (half / "memory.db").write_bytes(b"not a real database")
+    (half / filename).write_bytes(b"not a real database")
     assert db_utils._is_own_generation(half) is False, (
         "a directory with a database but no manifest was accepted as a "
         "generation — the property that replaces filesystem atomicity"
@@ -397,7 +402,9 @@ def test_the_wal_recovery_retry_escalates_from_readonly_to_writable(
 
     # The copy came from the writable handle, not a stale one: the probe's
     # write is visible in the backup.
-    conn = sqlite3.connect(manifest["backup_path"])
+    recovered = tmp_path / "recovered.db"
+    db_utils.restore_backup(manifest["path"], str(recovered))
+    conn = sqlite3.connect(recovered)
     try:
         assert conn.execute("PRAGMA user_version").fetchone()[0] == 4242
     finally:
@@ -435,7 +442,9 @@ def test_the_retry_leaves_the_sources_contents_intact(tmp_path, monkeypatch):
         f"before={before_bytes!r} after={after_bytes!r}"
     )
     assert _rows(src) == before_rows, "the writable retry changed the source data"
-    assert _rows(manifest["backup_path"]) == before_rows, (
+    recovered = tmp_path / "recovered.db"
+    db_utils.restore_backup(manifest["path"], str(recovered))
+    assert _rows(recovered) == before_rows, (
         "the backup does not match the source it was taken from"
     )
     assert verify_backup(manifest["path"])["ok"] is True

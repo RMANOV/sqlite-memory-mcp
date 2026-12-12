@@ -12,6 +12,9 @@ project uses semantic-ish versioning on the `3.x` line.
 
 ### Added
 
+- **[Local backup CLI](docs/ops/LOCAL_BACKUP.md).** Use `python -m tools.memory_backup`
+  to create, list, verify and restore SQLite snapshots. Restore checks the
+  contents and writes to a new file outside managed generations.
 - **Bridge policy outage alert.** The hook worker sends one alert once two
   refused cycles lie at least 25 minutes apart with no successful sync between
   them, stays silent while refusals repeat, and sends one confirmation after the
@@ -43,6 +46,10 @@ project uses semantic-ish versioning on the `3.x` line.
 
 ### Changed
 
+- **Backup format.** `db_utils.create_backup()` now writes `memory.db.gz`
+  and a v2 manifest with separate archive and snapshot hashes by default.
+  Pass `compress=False` or CLI `--no-gzip` for the plain v1 format. Existing
+  generations stay readable. Rotation counts both formats together.
 - **`bind_role_session` / `debate_bind_role`:** retiring or demoting an ACTIVE
   owner without a replacement now requires a consumed authorization grant
   (`authorization_required`); in `bind_role_session` the CONDUCTOR override
