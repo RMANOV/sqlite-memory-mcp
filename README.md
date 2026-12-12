@@ -206,7 +206,7 @@ This is convergent validation, not derivative work. The architecture is decided;
 
 ## Installation
 
-> **Official installation source:** This GitHub repository is the canonical source. The project is not distributed through public PyPI; do not install it using a package-name command from a third-party directory.
+> **Official installation source:** Use this GitHub repository. We do not publish SQLite Memory MCP on PyPI. Installing by name with `pip install sqlite-memory-mcp` from PyPI or a third-party package index is unsupported.
 > For a reproducible installation, check out a reviewed release tag or exact commit before following the source-install steps below.
 
 ### Pinned install and synthetic demo
