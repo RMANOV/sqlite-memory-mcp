@@ -127,7 +127,9 @@ def test_two_backups_in_the_same_second_both_survive(tmp_path):
 @pytest.mark.parametrize(
     "compress,filename", [(False, "memory.db"), (True, "memory.db.gz")]
 )
-def test_the_publish_contract_holds_end_to_end(tmp_path, monkeypatch, compress, filename):
+def test_the_publish_contract_holds_end_to_end(
+    tmp_path, monkeypatch, compress, filename
+):
     """One test for the whole publish contract, because the parts interact.
 
     Windows cannot rename a directory onto an existing one, so the reserved
@@ -150,7 +152,7 @@ def test_the_publish_contract_holds_end_to_end(tmp_path, monkeypatch, compress, 
     _make_db(src, rows=50)
     root = tmp_path / "b"
 
-    arrivals: list[str] = []
+    arrivals: list[tuple[str, str]] = []
     arrivals_lock = threading.Lock()
     real_replace = os.replace
 
@@ -178,7 +180,11 @@ def test_the_publish_contract_holds_end_to_end(tmp_path, monkeypatch, compress, 
             f.result(timeout=60)
             for f in [
                 pool.submit(
-                    create_backup, str(src), backup_dir=str(root), now=FIXED, compress=compress
+                    create_backup,
+                    str(src),
+                    backup_dir=str(root),
+                    now=FIXED,
+                    compress=compress,
                 )
                 for _ in range(2)
             ]
@@ -201,8 +207,8 @@ def test_the_publish_contract_holds_end_to_end(tmp_path, monkeypatch, compress, 
     if sys.platform == "win32":
         assert arrivals, "no per-file moves were observed"
         per_generation: dict[str, list[str]] = {}
-        for generation, filename in arrivals:
-            per_generation.setdefault(generation, []).append(filename)
+        for generation, arrived_name in arrivals:
+            per_generation.setdefault(generation, []).append(arrived_name)
         assert len(per_generation) == 2, f"expected two generations: {arrivals}"
         # Per directory, not globally: with two writers interleaving, a global
         # "last entry is a manifest" would pass even if one generation had
