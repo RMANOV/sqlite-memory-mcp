@@ -1,0 +1,83 @@
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 947d37e97ff339fb638b66545ed0916a7fcb56ea..40383bfe6c723eafd92badcfd8e8d1d3b6f32a4f 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -6,6 +6,20 @@ project uses semantic-ish versioning on the `3.x` line.
+ 
+ ## Unreleased
+ 
++## v3.14.0 (candidate)
++
++### Upgrade and recovery
++
++- Give the gzip-capable application its own version. Earlier source builds
++  and Rationyx MCP Kit 1.0.0 both reported 3.13.5, so pip could retain an
++  older installation even when given an updated application lock.
++- Keep the original kit in a separate environment. Version 3.14.0 can
++  restore both plain v1 and gzip v2 generations. For v1-only readers,
++  create a plain generation with `--no-gzip` or restore a v2 generation
++  with the new CLI to a fresh SQLite file before switching back.
++
++### MCP tools
++
+ - Add `explain_approval_impact` to the intel and unified MCP surfaces. Compare
+   exact source revisions against separately managed approval snapshots,
+   reporting changed and unresolved actions without executing or authorizing them.
+diff --git a/README.md b/README.md
+index afa359295e49869809746483f6d3d776dcf6629b..66341d4899f1b988cb3f4feacd97f5badc23797a 100644
+--- a/README.md
++++ b/README.md
+@@ -222,7 +222,8 @@ installs hash-locked third-party wheels and checks a locally built application
+ wheel. Keep the [reviewed locks](docs/ops/pins/) separate from the pinned
+ source tree. The project requires Python 3.11 or newer.
+ 
+-The installed metadata reads `3.13.5`. The older tag `v3.13.5` lacks
++Kit 1.0.0 installs application version `3.13.5`. This checkout builds `3.14.0`.
++The older tag `v3.13.5` lacks
+ `explain_approval_impact`. For this capability, require a real tool call on
+ Intel or Unified. Core provides nine knowledge-graph tools. A passing doctor
+ alone cannot establish feature availability.
+@@ -260,7 +261,10 @@ Each new generation contains `memory.db.gz` and `manifest.json`. Use the
+ returned `path` to [verify and restore](docs/ops/LOCAL_BACKUP.md) a separate
+ SQLite file. For scripts that open the snapshot directly with SQLite, use
+ `--no-gzip` or `db_utils.create_backup(..., compress=False)`. The signed
+-1.0.0 kit pins an earlier revision without this CLI.
++1.0.0 kit pins an earlier revision without this CLI. Install 3.14.0 in a
++separate environment and retain the original kit. Before rolling back, use
++the newer CLI to restore any gzip generation into a fresh SQLite file.
++Keep one verified plain generation outside the rotating backup directory.
+ 
+ ### Claude Code quick start
+ 
+diff --git a/__init__.py b/__init__.py
+index 5de4250b4d085f6b96c52d68b2434684078bc829..382c7be006bb3fe94455c6dbaf66d75dacbad256 100644
+--- a/__init__.py
++++ b/__init__.py
+@@ -1 +1 @@
+-__version__ = "3.13.5"
++__version__ = "3.14.0"
+diff --git a/docs/ops/LOCAL_BACKUP.md b/docs/ops/LOCAL_BACKUP.md
+index f7f2a24a64b5fabac7cb033f7a621e90a70220b1..1ff21542a2bd2edd65d71fdbe8058d89a8758cfb 100644
+--- a/docs/ops/LOCAL_BACKUP.md
++++ b/docs/ops/LOCAL_BACKUP.md
+@@ -7,7 +7,7 @@ The CLI and Python API compress new backups with gzip by default. Existing gener
+ | `memory.db.gz` | Omit the option or use `--gzip` | Omit `compress` or pass `compress=True` | v2 |
+ | `memory.db` | `--no-gzip` | `compress=False` | v1 |
+ 
+-The [signed 1.0.0 kit](../../releases/rationyx-mcp-v1.0.0/) pins an earlier application revision. Its recovery check covers plain SQLite backups. Use a separate [current checkout](../../README.md#development-install) for this CLI. Check the source revision, since the package version alone cannot distinguish the two builds.
++The [signed 1.0.0 kit](../../releases/rationyx-mcp-v1.0.0/) pins an earlier application revision. Its recovery check covers plain SQLite backups. Use a separate [current checkout](../../README.md#development-install) for this CLI. The 3.14.0 candidate separates the new CLI from older 3.13.5 builds. Check the source revision for any installation still reporting 3.13.5, since earlier checkouts shared that version with the kit.
+ 
+ Scripts that open `backup_path` directly with SQLite need the plain format. For either format, pass the generation directory from `path` to `verify_backup(path)` or `restore_backup(path, destination)`. The latter produces a fresh, uncompressed SQLite file.
+ 
+diff --git a/pyproject.toml b/pyproject.toml
+index bedec319a5ad9348ba603c34430fee993e60cf29..d67fe99b0f1b51cc28bf2487c5db5ad2e9bf31e5 100644
+--- a/pyproject.toml
++++ b/pyproject.toml
+@@ -1,6 +1,6 @@
+ [project]
+ name = "sqlite-memory-mcp"
+-version = "3.13.5"
++version = "3.14.0"
+ description = "SQLite-backed MCP Memory Server with hybrid search, Intelligence v2, causal event ledger, premium runtime boundary, WAL concurrency, cross-machine bridge sync, and a deterministic zero-paste debate/v1 protocol with typed server invariants"
+ requires-python = ">=3.11"
+ dependencies = ["fastmcp>=2.0.0", "pydantic>=2.0"]

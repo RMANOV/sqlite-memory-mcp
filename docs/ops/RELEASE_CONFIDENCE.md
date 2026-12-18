@@ -1,6 +1,24 @@
 # Release Confidence
 
+## Rationyx MCP Kit 1.1.0
+
+[Verify the distribution](../../releases/rationyx-mcp-v1.1.0/) before using its
+evidence. The Kit reconstructs the application tree from revision
+`d27a8337ee0d9690706cd8e3d005c0ea3911edad`.
+Later documentation changes can affect wheel metadata. Compare the rebuilt
+wheel against the Kit's own application lock.
+
+Two fresh installations on one Fedora 45 host ran 130 focused tests each.
+The probes restored plain v1 and gzip v2 generations, recovered a committed
+WAL write, excluded a later change, rejected a damaged archive and preserved
+an existing destination. The rollback rehearsal restored gzip with 3.14.0
+and then wrote to that copy with Kit 1.0.0. These headless tests used
+synthetic data. They exclude live migration, external attachments and GUI
+operation.
+
 ## December 2026 headless pilot
+
+The following results apply to **Kit 1.0.0**.
 
 The [pinned pilot](PINNED_INSTALL.md) targets
 [`f07ce42186af239741b5aeae2668fb85813479ce`](https://github.com/RMANOV/sqlite-memory-mcp/commit/f07ce42186af239741b5aeae2668fb85813479ce).

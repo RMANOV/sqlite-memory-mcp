@@ -5,7 +5,7 @@ wiring it into Claude Code or Codex. For background and design rationale, see
 the project `README.md`.
 
 `sqlite-memory-mcp` is a local-first, SQLite-backed memory layer for coding
-agents. All data lives in one SQLite database file with WAL-mode concurrency
+agents. The servers share a SQLite database with WAL-mode concurrency
 and FTS5 full-text search. There is no server to host and no external service
 to sign up for.
 
@@ -13,11 +13,15 @@ to sign up for.
 
 ## 1. Install and verify
 
-[Follow the pinned installation guide](ops/PINNED_INSTALL.md) with its
-[reviewed lock files](ops/pins/). The application comes only from
-[the official GitHub source](https://github.com/RMANOV/sqlite-memory-mcp/commit/f07ce42186af239741b5aeae2668fb85813479ce).
-Never obtain it by name from public PyPI. The `3.13.5` version label alone
-does not identify a build with `explain_approval_impact`.
+Use the [Kit 1.1.0 verification guide](../releases/rationyx-mcp-v1.1.0/) with the
+[official RTP archive](https://github.com/RMANOV/sqlite-memory-mcp/releases/tag/rationyx-mcp-v1.1.0).
+Verify the complete distribution, prepare a new cache and install SQLite
+Memory MCP 3.14.0 in a fresh target. Save the absolute path of `TARGET`
+for client setup. Never install the application by name from public PyPI.
+
+For [Kit 1.0.0](../releases/rationyx-mcp-v1.0.0/) only, the
+[legacy procedure](ops/PINNED_INSTALL.md) uses [its own locks](ops/pins/)
+and application 3.13.5. Keep its environment separate.
 
 Use the guide's new, private SQLite database. The demo writes sample data.
 The `--reset` option deletes the selected database and its sidecar files.
@@ -26,8 +30,8 @@ after the demo, valid sample rows and a real call on both Intel and Unified.
 For the headless profile, omit GUI and client-registration checks.
 
 Close the verification shell before changing client configuration. In a new
-shell set `PILOT` to the printed absolute path, confirm the executable and
-configure a deliberately chosen database path in your client. Register only
+shell set `PILOT` to the verified target directory containing `venv`,
+confirm the executable and choose a database path in your client. Register only
 the servers you need. Skip this section for a synthetic evaluation.
 
 ```bash
@@ -183,6 +187,23 @@ product center or a required baseline.
 ---
 
 ## 4. Where to go next
+
+### Back up a local database
+
+Use the verified Kit 1.1.0 interpreter outside the source checkout.
+Kit 1.0.0 lacks this command.
+
+```bash
+"${PILOT:?Set the Kit 1.1.0 target first}/venv/bin/python" -I -m tools.memory_backup create ./test.db ./new-generations
+```
+
+Use an existing test database and a dedicated private backup directory. The CLI
+keeps all generations unless you request rotation with `--keep N`. Gzip is
+the default. Choose `--no-gzip` for readers that need a plain SQLite file.
+Follow the [restore drill](ops/LOCAL_BACKUP.md#verify-and-restore-a-test-copy)
+before relying on the backup. Back up external attachment files separately.
+
+### More resources
 
 - `README.md` — full feature overview, architecture, schema, and the canonical
   Tool Reference.

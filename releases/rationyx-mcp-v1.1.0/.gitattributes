@@ -1,0 +1,4 @@
+# The kit inventory and ZIP require original bytes on every checkout.
+kit/** -text
+# An empty context line in unified diffs consists of one literal space.
+kit/application.patch -text whitespace=-blank-at-eol

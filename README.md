@@ -10,7 +10,7 @@ Claude and Codex can share one provenance-rich knowledge graph with approval-awa
 
 [![CI](https://github.com/RMANOV/sqlite-memory-mcp/actions/workflows/ci.yml/badge.svg)](https://github.com/RMANOV/sqlite-memory-mcp/actions/workflows/ci.yml)
 
-It is a production-quality, local-first MCP memory stack: a single SQLite file under WAL concurrency (10+ sessions), FTS5 BM25 search, session tracking, task management, bridge sync, collaboration workflows, and a native system-tray task manager. The core 9 knowledge-graph tools are drop-in compatible with `@modelcontextprotocol/server-memory`; companion FastMCP micro-servers add more tools for sessions, tasks, bridge sync, collaboration, entity linking, and intelligence/multi-agent workflows. A PyQt6 desktop app and standalone automation scripts ship alongside. See the [Tool Reference](#tool-reference) for the exact per-server tool counts.
+It is a production-quality, local-first MCP memory stack: a shared SQLite database under WAL concurrency (10+ sessions), FTS5 BM25 search, session tracking, task management, bridge sync, collaboration workflows, and a native system-tray task manager. The core 9 knowledge-graph tools are drop-in compatible with `@modelcontextprotocol/server-memory`; companion FastMCP micro-servers add more tools for sessions, tasks, bridge sync, collaboration, entity linking, and intelligence/multi-agent workflows. A PyQt6 desktop app and standalone automation scripts ship alongside. See the [Tool Reference](#tool-reference) for the exact per-server tool counts.
 
 ### Technical deep-dives
 
@@ -28,7 +28,7 @@ Existing MCP memory servers use JSONL files, cloud APIs, or heavyweight database
 
 SQLite hits the sweet spot:
 
-- **Single file** -- `memory.db` is the entire database. Back it up with `cp`.
+- **Online backups** — [Take a consistent snapshot](#local-backups) including committed writes in the WAL. Copying a live `memory.db` alone can miss those writes.
 - **Zero config** -- No server process, no Docker, no API keys.
 - **ACID transactions** -- Writes never corrupt, even on power loss.
 - **WAL mode** -- Multiple concurrent readers and writers. 10+ Claude Code sessions, no conflicts.
@@ -206,23 +206,26 @@ This is convergent validation, not derivative work. The architecture is decided;
 
 ## Installation
 
-> **Official installation source:** This GitHub repository is the canonical source. The project is not distributed through public PyPI; do not install it using a package-name command from a third-party directory.
+> **Official installation source:** Use this GitHub repository. We do not publish SQLite Memory MCP on PyPI. Installing by name with `pip install sqlite-memory-mcp` from PyPI or a third-party package index is unsupported.
 > For a reproducible installation, check out a reviewed release tag or exact commit before following the source-install steps below.
 
 ### Pinned install and synthetic demo
 
-For an automated install, start with the [signed Rationyx MCP Kit 1.0.0](releases/rationyx-mcp-v1.0.0/).
-It checks the application wheel, exercises the installed MCP servers and
-restores a disposable SQLite backup. The kit has its own version number.
+For a headless installation on Linux x86-64 with CPython 3.12, follow the
+[Rationyx MCP Kit 1.1.0 verification instructions](releases/rationyx-mcp-v1.1.0/).
+Download `Rationyx-MCP-Kit-1.1.0-RTP.zip` from the [Kit release](https://github.com/RMANOV/sqlite-memory-mcp/releases/tag/rationyx-mcp-v1.1.0).
+Verify the outer manifest, detached signature and all 11 payload files
+before running the installer. The inner ZIP alone is insufficient.
 
-Use [the headless installation procedure](docs/ops/PINNED_INSTALL.md) for
-Linux x86-64 and CPython 3.12. It fetches the application at the full commit
-`f07ce42186af239741b5aeae2668fb85813479ce`, verifies GitHub's signatures,
-installs hash-locked third-party wheels and checks a locally built application
-wheel. Keep the [reviewed locks](docs/ops/pins/) separate from the pinned
-source tree. The project requires Python 3.11 or newer.
+Kit 1.1.0 builds SQLite Memory MCP `3.14.0` from a pinned source tree.
+Prepare a new cache online and install into a fresh environment. The
+offline checks cover installed MCP tools and recovery of both plain and
+gzip backups. Keep the original kit and at least one plain backup.
 
-The installed metadata reads `3.13.5`. The older tag `v3.13.5` lacks
+The [Kit 1.0.0 distribution](releases/rationyx-mcp-v1.0.0/) and its
+[manual installation guide](docs/ops/PINNED_INSTALL.md) use separate
+[locks](docs/ops/pins/) for application `3.13.5`.
+The older tag `v3.13.5` lacks
 `explain_approval_impact`. For this capability, require a real tool call on
 Intel or Unified. Core provides nine knowledge-graph tools. A passing doctor
 alone cannot establish feature availability.
@@ -246,11 +249,31 @@ python -m venv .venv
 python -m pip install -e ".[gui,dev]"
 ```
 
+### Local backups
+
+This checkout creates gzip snapshots by default. Try it with an existing
+test database and a dedicated private directory.
+
+```bash
+python -m tools.memory_backup create ./test.db ./new-generations
+python -m tools.memory_backup list ./new-generations
+```
+
+Each new generation contains `memory.db.gz` and `manifest.json`. Use the
+returned `path` to [verify and restore](docs/ops/LOCAL_BACKUP.md) a separate
+SQLite file. For scripts that open the snapshot directly with SQLite, use
+`--no-gzip` or `db_utils.create_backup(..., compress=False)`. The signed
+1.0.0 kit pins an earlier revision without this CLI. Install 3.14.0 in a
+separate environment and retain the original kit. Before rolling back, use
+the newer CLI to restore any gzip generation into a fresh SQLite file.
+Keep one verified plain generation outside the rotating backup directory.
+
 ### Claude Code quick start
 
-Complete the [pinned install](docs/ops/PINNED_INSTALL.md) first. Open a fresh
-shell, set `PILOT` to the absolute pilot directory printed at the end of the
-procedure and select an approved database path. Client registration changes
+Complete the [Kit verification and installation](releases/rationyx-mcp-v1.1.0/) first.
+In a fresh shell, set `PILOT` to the absolute path of the verified Kit target
+(the directory containing `venv`) and select an approved database path.
+Client registration changes
 local configuration and is optional. Keep the synthetic check separate.
 Only register servers needed by the client. Use the absolute paths below.
 
