@@ -377,7 +377,7 @@ def test_executor_pack_hides_contradicted_facts(conn):
     assert result["sections"]["facts"] == 0
 
 
-def test_fact_provenance_is_loaded_in_one_batch(conn):
+def test_fact_provenance_is_checked_in_one_query(conn):
     for index in range(3):
         _insert_fact(
             conn,
@@ -400,7 +400,8 @@ def test_fact_provenance_is_loaded_in_one_batch(conn):
         if "FROM provenance_links" in statement and "subject_kind = 'fact'" in statement
     ]
     assert len(provenance_reads) == 1
-    assert " IN (" in provenance_reads[0]
+    assert "FROM canonical_facts" in provenance_reads[0]
+    assert "EXISTS (" in provenance_reads[0]
 
 
 def test_warm_recent_task_packs_only_builds_information_rich_tasks(conn):

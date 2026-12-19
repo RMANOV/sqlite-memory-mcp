@@ -118,6 +118,39 @@ def test_scheduled_change_on_import(imported, monkeypatch, task):
     assert visible(imported, monkeypatch, BOUNDARY, task) == ["West"]
 
 
+@pytest.mark.parametrize(
+    "start, end",
+    [
+        ("20260120", "2026-01-24"),
+        ("2026-01-20t02:00:00+02:00", "20260124"),
+        ("2026-01-20T00:00:00+0000", "2026-01-24T02:00:00+0200"),
+        ("2026-01-20", "2026-01-24t00:00:00Z"),
+    ],
+)
+def test_imported_iso_bounds_before_candidate_limit(imported, monkeypatch, start, end):
+    # A single slot makes either a premature LIMIT or an invalid date visible.
+    monkeypatch.setattr(context_packer, "_MAX_FACT_CANDIDATES", 1)
+    rows = [
+        dict(
+            fact_id=key, subject="Linden", predicate="aisle", object_text=key,
+            confidence=1.0, source_claim_id="clEast", updated_at=EARLY,
+            valid_from=lower, valid_to=upper,
+        )
+        for key, lower, upper in [
+            ("A", "not-a-date", None),
+            ("B", None, "not-a-date"),
+            ("C", None, "20260119"),
+            ("D", "20260125", None),
+            ("East", start, end),
+        ]
+    ]
+    assert db_utils.import_canonical_facts(imported, rows) == len(rows)
+    assert visible(imported, monkeypatch, "2026-01-19T23:59:59.999999Z") == []
+    assert visible(imported, monkeypatch, EARLY) == ["East"]
+    assert visible(imported, monkeypatch, "2026-01-23T23:59:59.999999Z") == ["East"]
+    assert visible(imported, monkeypatch, BOUNDARY) == ["West"]
+
+
 def test_scheduled_expiry_with_offset(imported, monkeypatch):
     end = "2026-01-20T02:00:00.001000+02:00"
     result = govern_fact(imported, "East", "invalidate", effective_at=end)
@@ -142,6 +175,30 @@ def test_bad_dates_and_existing_filters(imported, monkeypatch, changes):
         f"UPDATE canonical_facts SET {field}=? WHERE fact_id='East'", (value,)
     )
     assert visible(imported, monkeypatch, EARLY) == []
+
+
+def test_missing_provenance_cannot_displace_supported_fact(imported, monkeypatch):
+    imported.executemany(
+        """INSERT INTO canonical_facts
+           (fact_id, subject, predicate, object_text, object_type, fact_scope,
+            provenance_summary, confidence, validation_mode, created_at, updated_at)
+           VALUES (?, 'Linden', 'aisle', 'unsupported', 'text', 'books',
+                   'no evidence', 1, 'manual', ?, ?)""",
+        (
+            (f"orphan{i}", EARLY, EARLY)
+            for i in range(context_packer._MAX_FACT_CANDIDATES)
+        ),
+    )
+    assert visible(imported, monkeypatch, EARLY) == ["East"]
+    imported.execute("UPDATE canonical_facts SET source_claim_id=NULL WHERE fact_id='East'")
+    assert visible(imported, monkeypatch, EARLY) == []
+    imported.execute(
+        """INSERT INTO provenance_links
+           (provenance_id, subject_kind, subject_ref, source_kind, source_ref, confidence, created_at)
+           VALUES ('proof', 'fact', 'East', 'chunk', 'chEast', 1, ?)""",
+        (EARLY,),
+    )
+    assert visible(imported, monkeypatch, EARLY) == ["East"]
 
 
 def test_scheduled_rows_do_not_starve_current_fact(imported, monkeypatch):

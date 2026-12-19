@@ -58,7 +58,6 @@ _MAX_ITEMS_BY_TYPE = {
 }
 _MAX_CHUNKS_PER_GROUP = 3
 _MAX_FACT_CANDIDATES = 1000
-_SQLITE_IN_CHUNK_SIZE = 500
 _CHUNK_TRUST_BY_STATE = {
     "enrichable": 0.35,
     "uncertain": 0.22,
@@ -626,22 +625,24 @@ def build_context_pack(
         fact_cols.append("superseded_by_fact_id")
     if _sqlite_has_column(conn, "canonical_facts", "contradiction_count"):
         fact_cols.append("contradiction_count")
-    # Exclude scheduled and expired rows before the bounded candidate window.
-    # SQLite date math has millisecond precision. Keep rounding ties for the
-    # exact [start, end) check below, including offsets and fractional seconds.
+    # Filter state in SQL. Imported ISO bounds can use basic dates or offsets
+    # that SQLite cannot parse. Use one parser for both ends of the interval.
     predicates = []
-    for col, op in (("valid_from", "<="), ("valid_to", ">=")):
-        if col in fact_cols:
-            predicates.append(
-                f"({col} IS NULL OR {col} = '' OR julianday({col}) {op} julianday(:at))"
-            )
     if "superseded_by_fact_id" in fact_cols:
         predicates.append("COALESCE(superseded_by_fact_id, '') = ''")
     if "contradiction_count" in fact_cols:
         predicates.append("COALESCE(contradiction_count, 0) = 0")
-    where = ("WHERE " + " AND ".join(predicates)) if predicates else ""
+    # Resolve evidence in the same statement so unsupported facts cannot
+    # occupy slots. The (subject_kind, subject_ref) index supports this probe.
+    evidence = "COALESCE(source_claim_id, '') <> ''"
+    if _sqlite_table_exists(conn, "provenance_links"):
+        evidence += (
+            " OR EXISTS (SELECT 1 FROM provenance_links "
+            "WHERE subject_kind = 'fact' AND subject_ref = canonical_facts.fact_id)"
+        )
+    predicates.append(f"({evidence})")
+    where = "WHERE " + " AND ".join(predicates)
     facts: list[dict[str, Any]] = []
-    fact_ids_needing_provenance: list[str] = []
     pack_time = datetime.fromisoformat(started)
     # Stream one consistent query. Rows expiring at exactly the same instant
     # must not consume the cap and displace the first current record.
@@ -649,37 +650,16 @@ def build_context_pack(
         f"SELECT {', '.join(fact_cols)} FROM canonical_facts {where} "
         "ORDER BY confidence DESC, updated_at DESC, fact_id"
     )
-    with closing(conn.execute(sql, {"at": started})) as fact_rows:
+    with closing(conn.execute(sql)) as fact_rows:
         for fact_row in fact_rows:
             f = dict(fact_row)
             if not _fact_is_current(f, pack_time):
                 continue
             facts.append(f)
-            if not f.get("source_claim_id"):
-                fact_ids_needing_provenance.append(str(f["fact_id"]))
             if len(facts) == _MAX_FACT_CANDIDATES:
                 break
 
-    fact_ids_with_provenance: set[str] = set()
-    if fact_ids_needing_provenance and _sqlite_table_exists(conn, "provenance_links"):
-        for offset in range(0, len(fact_ids_needing_provenance), _SQLITE_IN_CHUNK_SIZE):
-            fact_id_batch = fact_ids_needing_provenance[
-                offset : offset + _SQLITE_IN_CHUNK_SIZE
-            ]
-            placeholders = ",".join("?" for _ in fact_id_batch)
-            provenance_rows = conn.execute(
-                "SELECT DISTINCT subject_ref FROM provenance_links "
-                f"WHERE subject_kind = 'fact' AND subject_ref IN ({placeholders})",
-                fact_id_batch,
-            ).fetchall()
-            fact_ids_with_provenance.update(str(row[0]) for row in provenance_rows)
-
     for f in facts:
-        if (
-            not f.get("source_claim_id")
-            and str(f["fact_id"]) not in fact_ids_with_provenance
-        ):
-            continue
         rel = _task_match(
             f["subject"],
             f["predicate"],
