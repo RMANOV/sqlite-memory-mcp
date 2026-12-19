@@ -12,6 +12,8 @@ from __future__ import annotations
 import logging
 import sqlite3
 from collections import defaultdict
+from contextlib import closing
+from datetime import datetime, timezone
 from typing import Any
 
 from advanced_context import (
@@ -477,6 +479,29 @@ def _estimate_tokens(text: str) -> int:
 # ── Core: Build Context Pack ─────────────────────────────────────────────
 
 
+def _fact_is_current(fact: dict[str, Any], at: datetime) -> bool:
+    """Check [start, end) once per pack, with naive and day-only bounds in UTC."""
+    if fact.get("superseded_by_fact_id"):
+        # A broken import may have a replacement but no matching end date.
+        return False
+    try:
+        for name in ("valid_from", "valid_to"):
+            raw = fact.get(name)
+            if raw in (None, ""):
+                continue
+            bound = datetime.fromisoformat(raw)
+            if bound.tzinfo is None:
+                bound = bound.replace(tzinfo=timezone.utc)
+            if name == "valid_from" and at < bound:
+                return False
+            if name == "valid_to" and at >= bound:
+                return False
+    except (ValueError, TypeError, OverflowError):
+        # Unparseable imported dates cannot establish current validity.
+        return False
+    return True
+
+
 def build_context_pack(
     conn: sqlite3.Connection,
     pack_type: str = "executor",
@@ -601,26 +626,39 @@ def build_context_pack(
         fact_cols.append("superseded_by_fact_id")
     if _sqlite_has_column(conn, "canonical_facts", "contradiction_count"):
         fact_cols.append("contradiction_count")
-    fact_rows = conn.execute(
-        f"SELECT {', '.join(fact_cols)} FROM canonical_facts "
-        "ORDER BY confidence DESC, updated_at DESC, fact_id LIMIT ?",
-        (_MAX_FACT_CANDIDATES,),
-    ).fetchall()
-
+    # Exclude scheduled and expired rows before the bounded candidate window.
+    # SQLite date math has millisecond precision. Keep rounding ties for the
+    # exact [start, end) check below, including offsets and fractional seconds.
+    predicates = []
+    for col, op in (("valid_from", "<="), ("valid_to", ">=")):
+        if col in fact_cols:
+            predicates.append(
+                f"({col} IS NULL OR {col} = '' OR julianday({col}) {op} julianday(:at))"
+            )
+    if "superseded_by_fact_id" in fact_cols:
+        predicates.append("COALESCE(superseded_by_fact_id, '') = ''")
+    if "contradiction_count" in fact_cols:
+        predicates.append("COALESCE(contradiction_count, 0) = 0")
+    where = ("WHERE " + " AND ".join(predicates)) if predicates else ""
     facts: list[dict[str, Any]] = []
     fact_ids_needing_provenance: list[str] = []
-    for fact_row in fact_rows:
-        f = dict(fact_row)
-        if f.get("valid_to") or f.get("superseded_by_fact_id"):
-            # Incomplete legacy/import state must not resurrect a replaced fact.
-            continue
-        contradiction_count = int(f.get("contradiction_count") or 0)
-        if contradiction_count > 0:
-            # Retrieval contract: unresolved contradictions are not canonical.
-            continue
-        facts.append(f)
-        if not f.get("source_claim_id"):
-            fact_ids_needing_provenance.append(str(f["fact_id"]))
+    pack_time = datetime.fromisoformat(started)
+    # Stream one consistent query. Rows expiring at exactly the same instant
+    # must not consume the cap and displace the first current record.
+    sql = (
+        f"SELECT {', '.join(fact_cols)} FROM canonical_facts {where} "
+        "ORDER BY confidence DESC, updated_at DESC, fact_id"
+    )
+    with closing(conn.execute(sql, {"at": started})) as fact_rows:
+        for fact_row in fact_rows:
+            f = dict(fact_row)
+            if not _fact_is_current(f, pack_time):
+                continue
+            facts.append(f)
+            if not f.get("source_claim_id"):
+                fact_ids_needing_provenance.append(str(f["fact_id"]))
+            if len(facts) == _MAX_FACT_CANDIDATES:
+                break
 
     fact_ids_with_provenance: set[str] = set()
     if fact_ids_needing_provenance and _sqlite_table_exists(conn, "provenance_links"):
@@ -655,7 +693,7 @@ def build_context_pack(
             effective_fact_confidence(
                 f["confidence"],
                 updated_at=f.get("updated_at") or f.get("created_at"),
-                contradiction_count=contradiction_count,
+                contradiction_count=int(f.get("contradiction_count") or 0),
             ),
         )
         freshness = _compute_recency_score(f["created_at"])
