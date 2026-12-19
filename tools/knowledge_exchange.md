@@ -45,8 +45,10 @@ SHA-256 of the full Markdown file. To count historical review events, query
 `review_event`, which groups by ID, actor and timestamp. Use `review` to see
 the revision-specific rows. For example, a review carried over into two
 versions remains a single event. The advisory trust tier uses only reviews
-at or after generation. Staleness begins at the exact deadline. A malformed
-deadline is marked separately. The evaluation clock controls freshness.
+at or after generation. Without a generation time, reviews remain in the
+history and the tier stays unverified. Staleness begins at the exact deadline.
+An empty or malformed deadline is marked separately. The evaluation clock
+controls freshness.
 The source snapshot itself determines which review events were observable.
 These are metadata assertions, with no identity check or source fetching.
 `local_grant` starts empty. No status, review or link confers permission.

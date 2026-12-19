@@ -116,14 +116,14 @@ def provenance(db, rev, data, at):
         db.execute(
             "INSERT OR IGNORE INTO review VALUES (?,?,?)", (rev, actor, utc(when))
         )
-        if changed and when < changed:
+        if changed is None or when < changed:
             continue
         if actor.startswith("human:") and actor[6:].strip():
             tier = "human-reviewed"
         elif tier == "unverified":
             tier = "machine-confirmed"
     freshness = "fresh"
-    if data.get("stale_after"):
+    if "stale_after" in data:
         try:
             if at >= instant(data["stale_after"]):
                 freshness = "stale"

@@ -202,3 +202,58 @@ def test_ambiguous_snapshot_is_not_delivered(tmp_path, case):
     with pytest.raises((ValueError, sqlite3.IntegrityError)):
         sql.build(out, [a, b], sql.instant(NOW))
     assert not out.exists()
+
+
+def test_review_without_generation_is_only_a_historical_event(tmp_path):
+    folder = tmp_path / "reviews"
+    snapshot(folder)
+    for key, actor in (("reader", "human:reader"), ("desk", "process:desk")):
+        record(
+            folder / f"{key}.md",
+            id=key,
+            verified={"by": actor, "at": NOW},
+            **{"x-lab": {"kind": "reference"}},
+        )
+    out = tmp_path / "review.db"
+    sql.build(out, [folder], sql.instant(NOW))
+    with closing(sqlite3.connect(out)) as db:
+        assert db.execute("SELECT COUNT(*) FROM review_event").fetchone() == (2,)
+        assert db.execute("SELECT DISTINCT tier FROM advisory").fetchall() == [
+            ("unverified",)
+        ]
+
+
+def test_empty_deadline_is_not_an_absent_deadline(tmp_path):
+    folder = tmp_path / "deadlines"
+    snapshot(folder)
+    for key, extra in (("none", {}), ("empty", {"stale_after": ""})):
+        record(
+            folder / f"{key}.md",
+            id=key,
+            **{"x-lab": {"kind": "reference"}},
+            **extra,
+        )
+    out = tmp_path / "review.db"
+    sql.build(out, [folder], sql.instant(NOW))
+    with closing(sqlite3.connect(out)) as db:
+        assert dict(db.execute(
+            "SELECT id, freshness FROM concept JOIN advisory USING(rev)"
+        )) == {"none": "fresh", "empty": "malformed"}
+
+
+def test_okf_preserves_unicode_line_breaks(tmp_path):
+    text = "A\u0085B\u2028C\u2029D\U0001f4d6"
+    fact = dict(
+        fact_id="entry",
+        subject="Books",
+        predicate="label",
+        object_text=text,
+        object_type="text",
+        fact_scope="catalogue",
+        updated_at=NOW,
+    )
+    folder, out = tmp_path / "selected", tmp_path / "reader.db"
+    export_okf.export([fact], ["entry"], folder)
+    sql.build(out, [folder], sql.instant(NOW))
+    with closing(sqlite3.connect(out)) as db:
+        assert db.execute("SELECT lexical FROM concept").fetchone() == (text,)

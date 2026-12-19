@@ -64,13 +64,11 @@ def render(fact, selected, evidence):
         for field in ("subject", "predicate", "object_text")
         for line in fact[field].splitlines()
     )
-    return (
-        "---\n"
-        + json.dumps(meta, ensure_ascii=False, sort_keys=True)
-        + "\n---\n\n"
-        + body
-        + "\n"
-    )
+    # Keep Unicode text literal except for line breaks a YAML reader may fold.
+    header = json.dumps(meta, ensure_ascii=False, sort_keys=True)
+    for separator in ("\u0085", "\u2028", "\u2029"):
+        header = header.replace(separator, f"\\u{ord(separator):04x}")
+    return f"---\n{header}\n---\n\n{body}\n"
 
 
 def export(facts, keys, out, *, evidence=()):
