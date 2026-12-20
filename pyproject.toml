@@ -53,6 +53,7 @@ py-modules = [
     "claim_graph",
     "collab_server",
     "control_plane_shadow",
+    "context_guard",
     "context_packer",
     "daily_digest",
     "db_utils",

@@ -14,7 +14,8 @@ import sqlite3
 from collections import defaultdict
 from contextlib import closing
 from datetime import datetime, timezone
-from typing import Any
+from hashlib import sha256
+from typing import Any, TypedDict
 
 from advanced_context import (
     _extract_keywords,
@@ -58,6 +59,8 @@ _MAX_ITEMS_BY_TYPE = {
 }
 _MAX_CHUNKS_PER_GROUP = 3
 _MAX_FACT_CANDIDATES = 1000
+MAX_FACT_CANDIDATE_LIMIT = 10_000
+MAX_STORED_TOKEN_BUDGET = 2**63 - 1  # SQLite INTEGER
 _CHUNK_TRUST_BY_STATE = {
     "enrichable": 0.35,
     "uncertain": 0.22,
@@ -317,14 +320,15 @@ def _prune_context_pack_history(
     conn.execute(f"DELETE FROM context_packs WHERE pack_id IN ({ph})", stale_ids)
 
 
-def _build_task_query(conn: sqlite3.Connection, task_id: str) -> tuple[str, list[int]]:
-    """Extract search query text and linked entity IDs from a task."""
+def _build_task_query(conn: sqlite3.Connection, task_id: str) -> tuple[str, list[int], bool]:
+    """Preserve legacy search inputs, but distinguish tasks from notes or unknown types."""
+    kind = "type" if _sqlite_has_column(conn, "tasks", "type") else "NULL"
     task = conn.execute(
-        "SELECT title, project, description, notes FROM tasks WHERE id = ?",
+        f"SELECT title, project, description, notes, {kind} AS kind FROM tasks WHERE id = ?",
         (task_id,),
     ).fetchone()
     if not task:
-        return "", []
+        return "", [], False
     parts = [task["title"] or ""]
     if task["project"]:
         parts.append(task["project"])
@@ -337,7 +341,13 @@ def _build_task_query(conn: sqlite3.Connection, task_id: str) -> tuple[str, list
     linked = conn.execute(
         "SELECT entity_id FROM task_entity_links WHERE task_id = ?", (task_id,)
     ).fetchall()
-    return query, [r["entity_id"] for r in linked]
+    return query, [r["entity_id"] for r in linked], task["kind"] == "task"
+
+
+class _EntityMatches(TypedDict):
+    by_name: dict[str, float]
+    by_id: dict[int, float]
+    resolved: bool
 
 
 def _find_relevant_entities(
@@ -346,8 +356,9 @@ def _find_relevant_entities(
     linked_ids: list[int],
     session_id: str | None,
     limit: int = 50,
-) -> dict[str, dict[Any, float]]:
+) -> _EntityMatches:
     """Return entity relevance maps keyed by both entity name and entity id."""
+    resolved = True
     # Tokenize, build FTS5 OR query
     words = [w for w in query.strip().split() if len(w) > 2]
     if not words:
@@ -361,7 +372,7 @@ def _find_relevant_entities(
             if row:
                 name_scores[row["name"]] = 1.0
                 id_scores[row["id"]] = 1.0
-        return {"by_name": name_scores, "by_id": id_scores}
+        return {"by_name": name_scores, "by_id": id_scores, "resolved": True}
 
     fts_q = fts_query(" ".join(words[:20]), join="OR")
 
@@ -374,6 +385,7 @@ def _find_relevant_entities(
             (fts_q, 100),
         ).fetchall()
     except sqlite3.OperationalError:
+        resolved = False
         fts_rows = []
 
     # Optional vector search + RRF merge
@@ -402,6 +414,7 @@ def _find_relevant_entities(
                 conn, fts_rows, None, session_id, linked_ids, limit
             )
         except (ImportError, sqlite3.OperationalError) as exc:
+            resolved = False
             logger.warning("rerank_entities failed, using raw FTS: %s", exc)
             reranked = [
                 {"eid": r["eid"], "name": r["name"], "_score": 0.1}
@@ -425,7 +438,7 @@ def _find_relevant_entities(
             name_scores[row["name"]] = max(name_scores.get(row["name"], 0.0), 0.75)
             id_scores[row["id"]] = max(id_scores.get(row["id"], 0.0), 0.75)
 
-    return {"by_name": name_scores, "by_id": id_scores}
+    return {"by_name": name_scores, "by_id": id_scores, "resolved": resolved}
 
 
 # ── Pack Type Definitions ────────────────────────────────────────────────
@@ -508,6 +521,7 @@ def build_context_pack(
     session_id: str | None = None,
     token_budget: int | None = None,
     persist: bool = True,
+    fact_candidate_limit: int | None = None,
 ) -> dict[str, Any]:
     """Compile role-specific context pack with validated facts, provisional warnings.
 
@@ -516,7 +530,9 @@ def build_context_pack(
     2. Greedily add highest-scoring items until token budget exhausted
     3. Mark provisional items with warnings
 
-    Returns dict with pack metadata, body, and relevance/trust/freshness scores.
+    fact_candidate_limit bounds eligible facts scored for a task (1..10000).
+    fact_coverage describes this retrieval only. Relevance and an exhausted
+    candidate stream cannot establish completeness of the required evidence.
     """
     config = load_config()
     started = now_iso()
@@ -527,7 +543,24 @@ def build_context_pack(
     if pack_type not in PACK_TYPES:
         return {"error": f"Invalid pack type: {pack_type}. Use one of: {PACK_TYPES}"}
 
-    budget = token_budget or config.get("context_pack_token_budget_default", 4000)
+    budget = (
+        config.get("context_pack_token_budget_default", 4000)
+        if token_budget is None else token_budget
+    )
+    if type(budget) is not int or budget <= 0:
+        return {"error": "token_budget must be a positive integer"}
+    if persist and budget > MAX_STORED_TOKEN_BUDGET:
+        return {"error": "token_budget exceeds the SQLite integer range"}
+
+    limit = _MAX_FACT_CANDIDATES
+    if fact_candidate_limit is not None:
+        if (
+            type(fact_candidate_limit) is not int
+            or not 1 <= fact_candidate_limit <= MAX_FACT_CANDIDATE_LIMIT
+        ):
+            return {"error": "fact_candidate_limit must be an integer from 1 to 10000"}
+        limit = fact_candidate_limit
+
     priorities = _PACK_PRIORITIES[pack_type]
     policy = _RETRIEVAL_POLICIES[pack_type]
 
@@ -536,6 +569,8 @@ def build_context_pack(
     relevant_entity_ids: dict[int, float] = {}
     task_keywords: list[str] = []
     is_task_scoped = bool(target_ref)
+    is_task = False
+    scope_ok = False
     advanced_strategy: dict[str, Any] = {
         "enabled": False,
         "query_expansion_used": False,
@@ -548,7 +583,8 @@ def build_context_pack(
     }
     if target_ref:
         try:
-            task_query, linked_ids = _build_task_query(conn, target_ref)
+            task_query, linked_ids, is_task = _build_task_query(conn, target_ref)
+            is_task = is_task and isinstance(target_ref, str) and bool(target_ref.strip())
             task_keywords = _extract_keywords(task_query, limit=40)
             if task_query or linked_ids:
                 relevant_entities = _find_relevant_entities(
@@ -567,10 +603,20 @@ def build_context_pack(
                         relevant_entity_ids=relevant_entity_ids,
                         config=config,
                     )
+                # A fallback can still yield useful matches without proving scope.
+                scope_ok = (
+                    is_task
+                    and relevant_entities["resolved"]
+                    and all(eid in relevant_entity_ids for eid in linked_ids)
+                    and bool(task_keywords or any(name.strip() for name in relevant_names))
+                )
         except (sqlite3.OperationalError, KeyError) as exc:
             logger.warning(
                 "Task-scoped filtering failed, falling back to no-context: %s", exc
             )
+
+    if fact_candidate_limit is not None and not is_task:
+        return {"error": "fact_candidate_limit requires a task target_ref"}
 
     # Gather available items
     items: list[dict[str, Any]] = []
@@ -650,14 +696,18 @@ def build_context_pack(
         f"SELECT {', '.join(fact_cols)} FROM canonical_facts {where} "
         "ORDER BY confidence DESC, updated_at DESC, fact_id"
     )
+    has_more = False
     with closing(conn.execute(sql)) as fact_rows:
         for fact_row in fact_rows:
             f = dict(fact_row)
             if not _fact_is_current(f, pack_time):
                 continue
-            facts.append(f)
-            if len(facts) == _MAX_FACT_CANDIDATES:
+            # Probe one more eligible row on this cursor. An invalid tail
+            # or exactly limit rows must not signal truncation.
+            if len(facts) == limit:
+                has_more = True
                 break
+            facts.append(f)
 
     for f in facts:
         rel = _task_match(
@@ -714,6 +764,8 @@ def build_context_pack(
                 ),
             }
         )
+
+    matched_facts = len(items)
 
     # 2. Candidate claims (provisional)
     claim_sql = (
@@ -967,8 +1019,36 @@ def build_context_pack(
             and quality_score >= float(policy["preview_min_quality"])
         )
 
-    # Compute input signature for caching
+    # Only IDs whose text is in this exact body may leave the packer.
+    fact_ids = [item["id"] for item in visible_selected if item["type"] == "fact"]
+    reasons = []
+    if not scope_ok:
+        reasons.append("SCOPE_UNKNOWN")
+    if has_more:
+        reasons.append("CANDIDATE_LIMIT")
+    if matched_facts > len(fact_ids):
+        reasons.append("SELECTION_LOSS")
+    if not fact_ids:
+        reasons.append("NO_FACTS")
+    fact_coverage = {
+        "version": 1,
+        "target_ref": target_ref,
+        "limit": limit,
+        "scanned": len(facts),
+        "matched": matched_facts,
+        "selected": len(fact_ids),
+        "has_more": has_more,
+        "scope_ok": scope_ok,
+        "selected_fact_ids": fact_ids,
+        "body_sha256": sha256(pack_body.encode("utf-8")).hexdigest(),
+        "evidence_complete": None,
+        "reasons": reasons,
+    }
+
+    # Keep historical default signatures, distinguish explicit budget changes.
     input_sig = f"{pack_type}:{target_ref}:{session_id}:{budget}"
+    if limit != _MAX_FACT_CANDIDATES:
+        input_sig += f":facts={limit}"
 
     pack_id = None
     if persist:
@@ -1098,6 +1178,7 @@ def build_context_pack(
         },
         "sections": {k: len(v) for k, v in sections.items()},
         "body": pack_body,
+        "fact_coverage": fact_coverage,
     }
 
 
@@ -1185,6 +1266,7 @@ def resume_context(
             "token_usage": pack_result["token_usage"],
             "freshness_score": pack_result["freshness_score"],
             "body": pack_result["body"],
+            "fact_coverage": pack_result.get("fact_coverage"),
         }
 
     # Open questions

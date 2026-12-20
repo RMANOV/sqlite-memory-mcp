@@ -1,0 +1,16 @@
+# Transaction-local executor evidence
+
+Install this tree with `python -m pip install -e .` in a dedicated environment to use the adjacent `intelligence_config.json`. A regular wheel also exports the Python module. The existing packer uses its built-in defaults when the configuration file is absent. Pin the installation, configuration and source database with the issuer.
+
+The caller supplies a trusted, explicitly opened SQLite main database and sets `conn.row_factory = sqlite3.Row` before starting a transaction. The functions neither open a database nor commit, retry, queue work or grant authority. Use the current project schema with no temporary tables or views.
+
+- `context_guard.fresh_pack(conn, target_ref, fact_candidate_limit=1000)` invokes the executor with 4000 tokens and persistence disabled. The optional scan limit is a keyword-only integer from 1 to 10000. Check the original coverage, visible IDs and UTF-8 body against independent requirements. Truncation permits at most the caller's explicitly budgeted retry.
+- `context_guard.exact_state(conn, target_ref, fact_ids)` rechecks the task, direct entity links and one to six distinct required facts at their exact keys. Each fact needs current direct chunk evidence. Every link must resolve to a distinct chunk for that fact. Its nonempty text must match the stored SHA-256, with or without the `sha256:` prefix. Supported states are `no_enrich`, `frozen` and `enrichable`. Missing or ambiguous inputs, supersession, contradiction, out-of-interval facts, indirect claims and unknown evidence kinds fail closed. Refuse on any exception.
+
+An issuer can compute the state digest from trusted rows independently. Use full SQLite row dictionaries for the task, each pair of task link and entity ordered by entity ID, and each required fact paired with its list of provenance link and chunk pairs, ordered by fact ID and provenance ID respectively. Serialize `["direct-chunks-v1", task, entities, facts]` with Python `json.dumps` using sorted keys, compact separators, UTF-8 without ASCII escaping, and no non-finite numbers. Use the lowercase SHA-256 of those bytes. Schema and metadata changes can invalidate an expectation. Never copy a digest from an unverified submission to issue its own requirement.
+
+## Transaction boundary
+
+Use one dedicated connection. Keep the approved task, operation, keys, body hash, state digest, rule revision and expiry under independent control. After a short initial transaction, begin a new `BEGIN IMMEDIATE` transaction before a local conditional write. Compare both database versions on that same connection and re-read the rule, pack and exact state. Check time and validity again immediately before writing. Roll back any mismatch or uncertainty. Keep writes in one database. Separate files in WAL mode have no joint crash-atomicity guarantee.
+
+SQLite's [data_version](https://sqlite.org/pragma.html#pragma_data_version) can detect intervening commits from another connection, even if a value changed back. It also rejects unrelated commits. It cannot cover writes through the same connection, identify an external source, or act as a durable revision across sessions. A digest covers current state only. The caller must handle replacement of files and actual authorization separately. This module exposes no new MCP tool.
