@@ -33,6 +33,8 @@ from claim_graph import (
     auto_promote_layer1 as _auto_promote_layer1,
 )
 from context_packer import (
+    MAX_FACT_CANDIDATE_LIMIT,
+    MAX_STORED_TOKEN_BUDGET,
     build_context_pack as _build_pack,
     warm_recent_task_packs as _warm_task_packs,
 )
@@ -346,12 +348,19 @@ def build_context_pack(
     pack_type: str = "executor",
     target_ref: str | None = None,
     session_id: str | None = None,
-    token_budget: int | None = None,
+    token_budget: Annotated[
+        int, Field(strict=True, gt=0, le=MAX_STORED_TOKEN_BUDGET)
+    ] | None = None,
+    fact_candidate_limit: Annotated[
+        int, Field(strict=True, ge=1, le=MAX_FACT_CANDIDATE_LIMIT)
+    ] | None = None,
 ) -> str:
-    """Compile role-specific context pack with token budget optimization.
+    """Compile a role-specific context pack within a token budget.
 
-    Greedy coverage algorithm: scores available facts, claims, questions, and
-    chunks by relevance × role weight, then fills the token budget.
+    fact_coverage v1 reports eligible facts scanned, matched and selected,
+    visible fact IDs, task scope and truncation. Relevance scores visible items.
+    Evidence completeness is always unknown, even when has_more is false.
+    Compare the selected IDs and body hash with independent requirements.
 
     Pack types:
     - planner: facts + questions (what do we know, what's uncertain)
@@ -364,9 +373,15 @@ def build_context_pack(
         pack_type: Role-specific pack type
         target_ref: Optional target reference for context filtering
         session_id: Optional session context
-        token_budget: Token limit (default from config, typically 4000)
+        token_budget: Positive integer. Omit or pass null for the configured
+            default (typically 4000). Zero and booleans are invalid.
+        fact_candidate_limit: Optional task-only scan budget, 1 to 10000
+            (default 1000). A larger budget does not raise the six-fact cap.
     """
-    result = _build_pack(conn, pack_type, target_ref, session_id, token_budget)
+    result = _build_pack(
+        conn, pack_type, target_ref, session_id, token_budget,
+        fact_candidate_limit=fact_candidate_limit,
+    )
     logger.info(
         "build_context_pack: type=%s, tokens=%d",
         pack_type,
@@ -571,10 +586,12 @@ def enrich_context(conn, depth: str = "quick") -> str:
             "pack": pack.get("pack_id"),
             "tokens": pack.get("token_usage", 0),
             "relevance": pack.get("relevance_score", 0.0),
+            "fact_coverage": pack.get("fact_coverage"),
             "quality": pack.get("quality_score", 0.0),
         }
     )
     results["pack_body"] = pack.get("body", "")
+    results["fact_coverage"] = pack.get("fact_coverage")
     task_pack_stats = _warm_task_packs(conn, pack_type="executor", limit=8)
     results["steps"].append(task_pack_stats)
 

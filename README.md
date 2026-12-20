@@ -452,6 +452,40 @@ The following counts cover the pinned public profile. Check the [registered tool
 
 **110 tools** across the seven public servers (9 + 5 + 9 + 7 + 9 + 7 + 64). The optional `sqlite_unified` server mounts the same set.
 
+### Interpreting canonical fact coverage
+
+`build_context_pack` returns `fact_coverage` version 1 for each fresh pack.
+A `relevance_score` of 1.0 can describe a single returned fact even when a
+second required fact is missing. **Evidence completeness is always unknown**
+(`evidence_complete: null`). Compare the exact target, selected IDs and body
+digest against expectations established independently of the response.
+
+- `target_ref` echoes the supplied reference or null. `scope_ok` requires
+  a resolved task with usable keywords or entities. A general pack, a note,
+  a missing task or a failed scope lookup gives `SCOPE_UNKNOWN`.
+- `scanned` counts eligible facts scored for relevance up to `limit`.
+  `has_more` and `CANDIDATE_LIMIT` require another eligible fact. The
+  lookahead skips ineligible rows and does not count towards `scanned`.
+- `matched` counts facts admitted to the selector. `selected` counts
+  visible facts, in the order of `selected_fact_ids`. Fewer selected than
+  matched gives `SELECTION_LOSS`. Zero selected gives `NO_FACTS`.
+  `reasons` lists all applicable codes in the order above. Even an empty
+  list cannot establish that the facts answer the question.
+- `body_sha256` is the lowercase SHA-256 digest of the exact UTF-8 pack
+  body. It does not authenticate the IDs or cover other response fields.
+
+To retry a task after `CANDIDATE_LIMIT`, explicitly pass a larger
+`fact_candidate_limit` (integer 1–10000, default 1000). This does not change
+the token budget, deduplication, validity rules, or the six-fact output cap.
+`token_budget` must be a positive integer in SQLite's signed 64-bit range
+for a stored pack. Omit it or use null for the configured default. Zero,
+booleans, floats and numeric strings are invalid.
+
+`resume_context` forwards coverage under `pack.fact_coverage`.
+`enrich_context` forwards it beside `pack_body` and in the step reporting
+relevance. Coverage concerns only canonical facts in that pack. Previously
+stored bodies have no coverage guarantee. Rebuild a fresh pack to inspect it.
+
 ## Bridge Sync (Cross-Machine)
 
 Synchronize memory between trusted devices through an explicitly authorized private GitHub repository. This transport is **not shared-only**: the entity prefix selects graph entities, while tasks, attachment history, extended memory and the event ledger can include private information from other projects. Every permitted reader must be trusted for that complete payload.
