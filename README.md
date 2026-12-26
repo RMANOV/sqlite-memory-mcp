@@ -22,22 +22,22 @@ It is a production-quality, local-first MCP memory stack: a shared SQLite databa
 
 Existing MCP memory servers use JSONL files, cloud APIs, or heavyweight databases. Each has trade-offs that hurt real-world Claude Code usage:
 
-- **JSONL files** (official MCP memory) -- file locks break with 2+ concurrent sessions. Data corruption is a matter of time.
+- **JSONL files** (official MCP memory) -- concurrent writes require coordination; locking and durability depend on the implementation.
 - **Cloud APIs** (Mem0, Supabase) -- latency, API keys, privacy concerns, vendor lock-in.
 - **Heavy databases** (Neo4j, ChromaDB, Qdrant) -- Docker, config files, resource overhead for what is essentially a key-value store with search.
 
 SQLite hits the sweet spot:
 
 - **Online backups** — [Take a consistent snapshot](#local-backups) including committed writes in the WAL. Copying a live `memory.db` alone can miss those writes.
-- **Zero config** -- No server process, no Docker, no API keys.
-- **ACID transactions** -- Writes never corrupt, even on power loss.
-- **WAL mode** -- Multiple concurrent readers and writers. 10+ Claude Code sessions, no conflicts.
+- **Local SQLite** -- No separate database server, Docker, or cloud API key is required for basic memory use.
+- **Transactions** -- SQLite provides transactional consistency. The bulk-import connection uses WAL with `synchronous=NORMAL`; recent commits may be lost after a power failure or system crash. Durability depends on the connection and storage settings.
+- **WAL mode** -- Concurrent readers and a serialized writer, with busy timeouts and retry handling. Concurrent sessions can still contend for the write lock.
 - **FTS5** -- Full-text search with BM25 ranking built into the standard library.
 - **stdlib** -- `sqlite3` ships with Python. No additional binary dependencies.
 
 ## Features
 
-- **WAL mode** -- 10+ concurrent Claude Code sessions with no file locking conflicts
+- **WAL mode** -- Designed for multiple concurrent Claude Code sessions; SQLite serializes writes and the project handles contention with busy timeouts and retries.
 - **Hybrid search (BM25 + semantic)** -- FTS5 keyword search fused with optional sqlite-vec cosine similarity via Reciprocal Rank Fusion, then re-ranked with 6 contextual signals (recency, project affinity, graph proximity, observation richness, canonical facts, active session)
 - **Session tracking** -- Save and recall session snapshots for context continuity across restarts
 - **Task management** -- Structured task CRUD with typed queries, priorities, sections, due dates, and recurring tasks
@@ -361,7 +361,8 @@ The core schema includes the tables below, plus additional tables for task field
 ```sql
 PRAGMA journal_mode=WAL;
 PRAGMA foreign_keys=ON;
-PRAGMA busy_timeout=5000;
+PRAGMA busy_timeout=10000;
+PRAGMA wal_autocheckpoint=1000;
 
 -- Core entity storage
 CREATE TABLE IF NOT EXISTS entities (
@@ -567,19 +568,20 @@ bridge_status()
 SQLite's Write-Ahead Logging (WAL) mode is the key enabler for concurrent Claude Code sessions:
 
 - **Without WAL** (default journal mode): Readers block writers, writers block readers. A single file lock means only one process can write at a time, and reads are blocked during writes.
-- **With WAL**: Readers never block writers. Writers never block readers. Multiple readers can proceed concurrently. Only one writer at a time, but writers don't wait for readers.
+- **With WAL**: Readers and writers can generally proceed concurrently; contention and `SQLITE_BUSY` remain possible. Multiple readers can proceed concurrently, but SQLite allows only one writer at a time.
 
-This server sets three PRAGMAs at every connection:
+The regular transaction connection applies four PRAGMAs:
 
 ```sql
 PRAGMA journal_mode=WAL;     -- Enable write-ahead logging
 PRAGMA foreign_keys=ON;      -- Enforce referential integrity
-PRAGMA busy_timeout=5000;    -- Wait up to 5 seconds for write lock
+PRAGMA busy_timeout=10000;   -- Busy timeout: 10 seconds
+PRAGMA wal_autocheckpoint=1000; -- Automatic checkpoint threshold (pages)
 ```
 
-The `busy_timeout` is critical: if two sessions try to write simultaneously, the second one waits up to 5 seconds instead of failing immediately. In practice, MCP tool calls are fast enough that contention is rare.
+The regular connection uses a 10-second busy timeout and retries a locked BEGIN up to three attempts with backoff. Bulk imports use a separate 30-second busy timeout, `synchronous=NORMAL`, and a passive checkpoint after commit. A timeout or retry is not a guarantee that a conflicting write will succeed.
 
-**Result:** 10+ concurrent Claude Code sessions can read and write the same `memory.db` without corruption or blocking.
+**Result:** Multiple Claude Code sessions can share the same local `memory.db`; writers serialize and callers must handle remaining lock contention and errors.
 
 ## FTS5 Search Examples
 
