@@ -41,7 +41,7 @@ SQLite hits the sweet spot:
 - **Hybrid search (BM25 + semantic)** -- FTS5 keyword search fused with optional sqlite-vec cosine similarity via Reciprocal Rank Fusion, then re-ranked with 6 contextual signals (recency, project affinity, graph proximity, observation richness, canonical facts, active session)
 - **Session tracking** -- Save and recall session snapshots for context continuity across restarts
 - **Task management** -- Structured task CRUD with typed queries, priorities, sections, due dates, and recurring tasks
-- **Kanban board** -- Optional HTML report generator for visual task overview via GitHub Pages
+- **Kanban board** -- Optional local HTML report generator for visual task overview
 - **Cross-project sharing** -- Optional `project` field scopes entities; omit it to share across all projects
 - **Cross-machine sync** -- A destination-bound trust policy authorizes selected graph entities plus the full task, attachment and extended-memory transport through a verified private GitHub repository
 - **Provenance + approval-aware promotion** -- Mutations carry provenance; an operator CLI reviews ordinary or lazy candidates and issues a one-use approval for canonical promotion. See [Memory governance](docs/ops/MEMORY_GOVERNANCE.md)
@@ -751,25 +751,30 @@ All scripts are pure stdlib Python operating directly on `memory.db` via SQL -- 
 
 ## Kanban Board
 
-`task_report.py` generates a static HTML kanban board from the tasks table:
+`task_report.py` generates a static HTML kanban board from rows whose status is
+neither archived nor cancelled. This is a local report, not a publication filter:
+it includes private and pending-public tasks, and HTML escaping does not anonymize
+titles, projects, dates, priorities, task types, counts or subtask relationships.
+
+Generate a local preview using a separate, synthetic or already reviewed demo
+database and an output directory outside any repository:
 
 ```bash
-python task_report.py
-# Writes: index.html
+report_dir="$(mktemp -d)"
+SQLITE_MEMORY_DB=/path/to/reviewed-demo.db BRIDGE_REPO="$report_dir" python task_report.py
+# Writes: $report_dir/index.html
 ```
 
-The generated `index.html` shows tasks grouped by section as kanban columns, with priority color-coding. Commit it to the bridge repo to publish via GitHub Pages.
+By default, the script reads the local memory database and writes directly into
+the bridge repository. Do not commit or publish that raw report. A private
+bridge repository does not guarantee a private [GitHub Pages site](https://docs.github.com/en/pages/getting-started-with-github-pages/creating-a-github-pages-site).
 
-```bash
-# Publish to GitHub Pages
-cp index.html ~/.claude/memory/bridge/
-cd ~/.claude/memory/bridge
-git add index.html
-git commit -m "chore: update kanban board"
-git push
-```
-
-Enable GitHub Pages on the bridge repo (Settings > Pages > Branch: main) to get a live URL.
+For any public board, use a separate, minimized and anonymized dataset. Include
+only records explicitly approved for that exact audience and current revision;
+a task's status or internal `visibility='public'` alone is not such approval.
+Review the complete generated HTML, including metadata and counts, for sensitive
+information before any separate, explicitly authorized publication. Never enable
+Pages on the private bridge repo as part of this example.
 
 ## Task Tray (Desktop App)
 
