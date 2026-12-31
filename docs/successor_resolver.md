@@ -5,7 +5,10 @@ schema, or write policy. It accepts exact canonical fact ID and an explicit
 caller-authorized (fact_scope, subject, predicate) tuple. Use an existing
 caller-owned transaction on an explicit read-only SQLite connection with
 sqlite3.Row and PRAGMA query_only=ON. Only direct chunk provenance is supported;
-unknown or contested evidence HOLD.
+unknown or contested evidence HOLD. Either endpoint of an active native
+contradiction edge (including cross-scope or missing identity) is a veto, even
+if the cached contradiction count is zero. Inactive links are not active vetoes;
+other fact content is never selected by this check.
 
 The independent trusted authority issues canonical JSON manifest schema=1,
 complete=true, scope=[fact_scope,subject,predicate], policy_revision, epoch,

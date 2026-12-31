@@ -277,3 +277,83 @@ def test_stale_terminal_even_when_new_snapshot_signed(db):
     db.execute("UPDATE canonical_facts SET valid_to=? WHERE fact_id='C'", (TS,))
     rows = snapshot(db)
     assert run(db, manifest(rows)).reason == "not-current"
+
+
+def contradiction(db, *, subject, object_ref, active=1, key="opposition"):
+    db.execute(
+        "INSERT INTO knowledge_links(link_id,subject_kind,subject_ref,relation_type,"
+        "object_kind,object_ref,created_at,active) VALUES (?,'fact',?,'contradicts','fact',?,?,?)",
+        (key, subject, object_ref, TS, active),
+    )
+
+
+@pytest.mark.parametrize("target_id", ["A", "B", "C"])
+@pytest.mark.parametrize("direction", ["outgoing", "incoming", "reciprocal"])
+def test_active_contradiction_with_stale_cached_zero(db, target_id, direction):
+    # The other fact is deliberately outside this authorization scope.
+    db.execute(
+        "INSERT INTO canonical_facts(fact_id,subject,predicate,object_text,"
+        "fact_scope,confidence,provenance_summary,validation_mode,created_at,updated_at)"
+        " VALUES('outside','Unrelated','at','private synthetic','other',1,'synthetic','manual',?,?)",
+        (TS, TS),
+    )
+    m = manifest(snapshot(db))
+    if direction in ("outgoing", "reciprocal"):
+        contradiction(db, subject=target_id, object_ref="outside", key="out")
+    if direction in ("incoming", "reciprocal"):
+        contradiction(db, subject="outside", object_ref=target_id, key="in")
+    assert (
+        db.execute(
+            "SELECT contradiction_count FROM canonical_facts WHERE fact_id=?",
+            (target_id,),
+        ).fetchone()[0]
+        == 0
+    )
+    assert run(db, m).status == "HOLD"
+
+
+@pytest.mark.parametrize("direction", ["outgoing", "incoming", "reciprocal"])
+def test_inactive_contradiction_not_an_active_veto(db, direction):
+    if direction in ("outgoing", "reciprocal"):
+        contradiction(db, subject="C", object_ref="outside", key="out", active=0)
+    if direction in ("incoming", "reciprocal"):
+        contradiction(db, subject="outside", object_ref="C", key="in", active=0)
+    assert run(db, manifest(snapshot(db))).status == "PASS"
+
+
+@pytest.mark.parametrize("direction", ["outgoing", "incoming", "reciprocal"])
+def test_tombstone_active_contradiction(db, direction):
+    m = manifest(snapshot(db))
+    db.execute("DELETE FROM knowledge_links WHERE subject_ref='A' OR object_ref='A'")
+    db.execute("DELETE FROM canonical_facts WHERE fact_id='A'")
+    m["rows_digest"] = digest(snapshot(db))
+    if direction in ("outgoing", "reciprocal"):
+        contradiction(db, subject="A", object_ref="outside", key="out")
+    if direction in ("incoming", "reciprocal"):
+        contradiction(db, subject="outside", object_ref="A", key="in")
+    assert run(db, m).status == "HOLD"
+
+
+def test_fresh_capture_refuses_active_contradiction(db):
+    contradiction(db, subject="outside", object_ref="C")
+    db.execute("PRAGMA query_only=ON")
+    db.execute("BEGIN")
+    try:
+        with pytest.raises(ValueError, match="active contradiction"):
+            capture(db, SCOPE)
+    finally:
+        db.rollback()
+        db.execute("PRAGMA query_only=OFF")
+
+
+@pytest.mark.parametrize("direction", ["outgoing", "incoming", "reciprocal"])
+def test_tombstone_inactive_contradiction(db, direction):
+    m = manifest(snapshot(db))
+    db.execute("DELETE FROM knowledge_links WHERE subject_ref='A' OR object_ref='A'")
+    db.execute("DELETE FROM canonical_facts WHERE fact_id='A'")
+    m["rows_digest"] = digest(snapshot(db))
+    if direction in ("outgoing", "reciprocal"):
+        contradiction(db, subject="A", object_ref="outside", key="out", active=0)
+    if direction in ("incoming", "reciprocal"):
+        contradiction(db, subject="outside", object_ref="A", key="in", active=0)
+    assert run(db, m).status == "PASS"

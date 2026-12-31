@@ -63,6 +63,23 @@ class Decision:
     manifest_digest: str | None = None
 
 
+def _has_active_contradiction(conn, fact_id):
+    """Treat either endpoint of an active contradiction as contested.
+
+    The cached canonical_facts.contradiction_count may be stale. Do not select
+    other fact contents, even if the linked identity is outside the scope.
+    """
+    return bool(
+        conn.execute(
+            "SELECT 1 FROM main.knowledge_links WHERE active=1 "
+            "AND relation_type='contradicts' AND "
+            "((subject_kind='fact' AND subject_ref=?) OR "
+            "(object_kind='fact' AND object_ref=?)) LIMIT 1",
+            (fact_id, fact_id),
+        ).fetchone()
+    )
+
+
 def capture(conn: sqlite3.Connection, scope: Scope, limit: int = 1024):
     """Read an explicit scoped SQLite snapshot; no hidden connection or writes.
 
@@ -101,6 +118,8 @@ def capture(conn: sqlite3.Connection, scope: Scope, limit: int = 1024):
         key = fact["fact_id"]
         if not _key(key):
             raise ValueError("bad identity")
+        if _has_active_contradiction(conn, key):
+            raise ValueError("active contradiction")
         # A conflicting active native edge cannot be ignored even if a signed
         # pointer names just one of the alternatives.
         forward = [
@@ -230,6 +249,8 @@ def resolve(
             seen.add(node)
             row = by_id.get(node)
             if row is None:
+                if _has_active_contradiction(conn, node):
+                    return hold("active-contradiction")
                 # A missing authorized row is not the same as a deleted identity.
                 # Detect reuse outside scope and unresolved native outgoing links
                 # without reading or returning their contents.
