@@ -107,6 +107,7 @@ py-modules = [
     "smart_retrieval",
     "source_reliability",
     "surface_contract",
+    "successor_resolver",
     "task_report",
     "task_search",
     "task_server",
